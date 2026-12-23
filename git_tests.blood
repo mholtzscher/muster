@@ -1,5 +1,13 @@
 namespace reposync.git
 
+test "Git count classification distinguishes zero on each side" {
+    assert relation_from_counts("0\t0\n")? is .Current
+    assert relation_from_counts("1\t0\n")? is .Ahead(1)
+    assert relation_from_counts("0\t1\n")? is .Behind(1)
+    assert relation_from_counts("1\t2\n")? is .Diverged { ahead: 1, behind: 2 }
+    assert (try relation_from_counts("18446744073709551616\t0\n")).is_err()
+}
+
 test "origin requires a single matching GitHub identity" {
     let id = reposync.identity.RepoId.new("Org", "Repo")?
     for url in ["git@github.com:org/repo", "ssh://git@github.com/Org/repo.git", "https://GITHUB.com/org/Repo.git"] {

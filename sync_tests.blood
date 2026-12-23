@@ -9,7 +9,7 @@ priv fn archived_inventory() -> Discovery fails { reposync.identity.IdentityErro
     Discovery { repositories, protocol: .Https }
 }
 
-priv fn archived_options(jobs: u64) -> Options {
+priv fn archived_options(jobs: JobCount) -> Options {
     Options { target: .Org("owner"), directory: ".", mode: .Sync,
         include_archived: false, jobs, verbose: true }
 }
@@ -18,7 +18,7 @@ test "sliding window collects each excluded archive once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
             let inventory = archived_inventory()?
-            let limits: Vec<u64> = [1, 4, 8]
+            let limits: Vec<JobCount> = [1, 4, 8]
             for limit in limits {
                 let batch = Batch { results: [], resets: [] }
                 first_pass(mut batch, inventory, archived_options(limit), false, false)?

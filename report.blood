@@ -96,9 +96,11 @@ priv fn failure_text(err: RepoError) -> str {
     }
 }
 
-priv fn commits(n: u64) -> str {
-    if n == 1 { return "commit" }
-    "commits"
+priv fn commit_text(n: CommitCount, qualifier: str = "") -> str {
+    let count: u64 = n
+    let noun = if count == 1 { "commit" } else { "commits" }
+    if qualifier.is_empty() { return "$count $noun" }
+    "$count $qualifier $noun"
 }
 
 priv fn blocked_text(reason: BlockReason) -> str {
@@ -115,8 +117,8 @@ priv fn blocked_text(reason: BlockReason) -> str {
         .NonDefaultBranch { current, expected } => "on ${visible_branch(current)}, expected ${visible_branch(expected)}",
         .MissingUpstream => "missing upstream",
         .UnexpectedUpstream(name) => "unexpected upstream ${visible_branch(name)}",
-        .Ahead(n) => "$n local ${commits(n)}",
-        .Diverged { ahead, behind } => "$ahead local ${commits(ahead)}, $behind remote ${commits(behind)}",
+        .Ahead(n) => commit_text(n, "local"),
+        .Diverged { ahead, behind } => "${commit_text(ahead, "local")}, ${commit_text(behind, "remote")}",
         .FileCollision(paths) => "would overwrite ${visible(paths[0])}",
         .IndeterminateSafety => "cannot verify file safety",
         .StalePlan => "stale plan; rerun to recheck",
@@ -141,7 +143,7 @@ priv fn render_result(result: RepoResult, verbose: bool, color: bool) -> Option<
     let name = result.id.name()
     let line = match result.outcome {
         .Cloned => result_line(name, "cloned", "32", color, ""),
-        .FastForwarded(n) => result_line(name, "updated", "36", color, "$n ${commits(n)}"),
+        .FastForwarded(n) => result_line(name, "updated", "36", color, commit_text(n)),
         .Reset => result_line(name, "reset", "35", color, ""),
         .Blocked(why) => result_line(name, "blocked", "33", color, blocked_text(why)),
         .Failed(err) => result_line(name, "failed", "31", color, failure_text(err)),
@@ -168,8 +170,8 @@ pub fn render_reset(repo: reposync.identity.RepoId, plan: ResetPlan) -> str {
     reset_line(repo, plan.update.branch, old, target, plan.commits_to_discard)
 }
 
-priv fn reset_line(repo: reposync.identity.RepoId, branch: str, old: str, target: str, n: u64) -> str {
-    "${repo.name()}  ${visible_branch(branch)}  ${old[..7]} -> ${target[..7]}  $n local ${commits(n)}"
+priv fn reset_line(repo: reposync.identity.RepoId, branch: str, old: str, target: str, n: CommitCount) -> str {
+    "${repo.name()}  ${visible_branch(branch)}  ${old[..7]} -> ${target[..7]}  ${commit_text(n, "local")}"
 }
 
 priv fn count_if_present(mut parts: Vec<str>, n: u64, label: str) -> () {

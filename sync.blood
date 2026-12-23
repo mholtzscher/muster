@@ -135,7 +135,8 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, pro
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
     let total = inventory.repositories.len()
     if total == 0 { return }
-    let limit = std.num.min(total, options.jobs)
+    let max_jobs: u64 = options.jobs
+    let limit = std.num.min(total, max_jobs)
     // Reserve both events even if a fork runs inline or output fails before a read.
     let channel = std.sync.Channel.new<WorkerEvent>(2 * limit)
     let active: u64 = 0
@@ -200,8 +201,9 @@ pub fn sync(options: Options) -> Report
         match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
     }
     let repos = if total == 1 { "repository" } else { "repositories" }
-    let jobs = if options.jobs == 1 { "job" } else { "jobs" }
-    stdout("$owner · $total $repos · ${options.jobs} $jobs\n\n")?
+    let count: u64 = options.jobs
+    let jobs = if count == 1 { "job" } else { "jobs" }
+    stdout("$owner · $total $repos · $count $jobs\n\n")?
     let term = std.sys.Env.var("TERM") ?? ""
     let progress = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !term.is_empty() && term != "dumb"
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()

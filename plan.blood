@@ -36,16 +36,16 @@ pub fn decide_update(
     changes: TrackedChanges,
 ) -> Action {
     if mode is .CloneOnly { return .Skip(.AlreadyCloned) }
-    let discard: u64 = match comparison.relation {
+    let discard: Option<CommitCount> = match comparison.relation {
         .Current => return .Skip(.UpToDate),
-        .Behind(_) => 0,
+        .Behind(_) => .None,
         .Ahead(n) => {
             if mode is .Sync { return .Block(.Ahead(n)) }
-            n
+            .Some(n)
         },
         .Diverged { ahead, behind } => {
             if mode is .Sync { return .Block(.Diverged { ahead, behind }) }
-            ahead
+            .Some(ahead)
         },
     }
     if changes is .Modified { return .Block(.DirtyWorkingTree) }
@@ -54,8 +54,8 @@ pub fn decide_update(
         current_commit: comparison.local,
         target_commit: comparison.remote,
     }
-    if discard == 0 { return .FastForward(update) }
-    .Reset(ResetPlan { update, commits_to_discard: discard })
+    let .Some(count) = discard else { return .FastForward(update) }
+    .Reset(ResetPlan { update, commits_to_discard: count })
 }
 
 pub fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action {

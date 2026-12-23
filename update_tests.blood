@@ -90,6 +90,8 @@ test "diverged reset revalidates collision and pins the exact target" {
         let repo = update_fixture(tmp.path())?
         update_git(repo.path, ["commit", "--allow-empty", "-qm", "local"])?
         let plan = reposync.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 1 }
+        let stale = reposync.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 2 }
+        assert reset(repo, stale)? is .Blocked(.StalePlan)
         assert fast_forward(repo, plan.update)? is .Blocked(.StalePlan)
         update_git(repo.path, ["remote", "set-url", "origin", "https://github.com/Other/project.git"])?
         assert reset(repo, plan)? is .Blocked(.StalePlan)
@@ -120,7 +122,7 @@ test "ref changes before prepare block without changing the checkout" {
         let repo = update_fixture(tmp.path())?
         let plan = update_fixture_plan(repo.path)?
         update_git(repo.path, ["update-ref", "refs/remotes/origin/main", "HEAD"])?
-        assert !update_transaction(repo, plan, 0)?
+        assert !update_transaction(repo, plan, .None)?
         assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
         assert !std.sys.Fs.exists(tmp.join("leaf")?)?
     }
@@ -136,7 +138,7 @@ test "late branch lock prevents checkout and index changes" {
         assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
         assert !std.sys.Fs.exists(tmp.join("leaf")?)?
         // Exercise the writer directly to simulate a lock taken after validation.
-        assert (try update_transaction(repo, plan, 0)).is_err()
+        assert (try update_transaction(repo, plan, .None)).is_err()
         assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
         assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?
         assert !std.sys.Fs.exists(tmp.join("leaf")?)?
@@ -151,7 +153,7 @@ test "prepared transaction aborts on a late collision and releases both refs" {
         let plan = update_fixture_plan(repo.path)?
         assert overwrite_safety(repo, plan)? is .Safe
         std.sys.write_text(tmp.join("leaf")?, "protected")?
-        assert !update_transaction(repo, plan, 0)?
+        assert !update_transaction(repo, plan, .None)?
         assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "protected"
         assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
         assert !std.sys.Fs.exists(tmp.join(".git/refs/heads/main.lock")?)?
@@ -176,7 +178,7 @@ test "same origin and commits cannot authorize replacement root or metadata" {
         std.sys.Fs.rename("$saved/.git", "$path/.git")?
         std.sys.Fs.rename("$saved/.gitignore", "$path/.gitignore")?
         assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
-        assert !update_transaction(repo, plan, 0)?
+        assert !update_transaction(repo, plan, .None)?
         assert !std.sys.Fs.exists("$path/leaf")?
         std.sys.Fs.rename("$path/.git", "$saved/.git")?
         std.sys.Fs.rename("$path/.gitignore", "$saved/.gitignore")?
@@ -190,7 +192,7 @@ test "same origin and commits cannot authorize replacement root or metadata" {
         std.sys.Fs.rename("${other.path}/.git", "$path/.git")?
         let replacement_plan = update_fixture_plan(path)?
         assert fast_forward(repo, replacement_plan)? is .Blocked(.StalePlan)
-        assert !update_transaction(repo, replacement_plan, 0)?
+        assert !update_transaction(repo, replacement_plan, .None)?
         assert !std.sys.Fs.exists("$path/leaf")?
     }
 }

@@ -96,7 +96,7 @@ priv fn update_identity(repo: LocalClone) -> bool
         current.root_id == repo.root_id && current.metadata_id == repo.metadata_id
 }
 
-priv fn update_matches(repo: LocalClone, plan: reposync.UpdatePlan, discard: u64) -> bool
+priv fn update_matches(repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> bool
     needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
     if !update_identity(repo)? { return false }
     let state = checkout(repo)?
@@ -105,9 +105,9 @@ priv fn update_matches(repo: LocalClone, plan: reposync.UpdatePlan, discard: u64
     let comparison = compare(repo, plan.target_commit)?
     if comparison.local.value != plan.current_commit.value { return false }
     match comparison.relation {
-        .Behind(_) => discard == 0,
-        .Ahead(n) => discard > 0 && discard == n,
-        .Diverged { ahead, .. } => discard > 0 && discard == ahead,
+        .Behind(_) => discard.is_none(),
+        .Ahead(n) => discard is .Some(count) && count == n,
+        .Diverged { ahead, .. } => discard is .Some(count) && count == ahead,
         .Current => false,
     }
 }
@@ -158,7 +158,7 @@ priv fn update_exchange(mut child: std.sys.IoChild, request: str, expected: str)
     (reply.to_str() ?? "") == expected
 }
 
-priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: reposync.UpdatePlan, discard: u64) -> bool
+priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> bool
     needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic } {
     // Both refs are now locked. Reinspect the checkout in case the path,
     // symbolic HEAD, index or working files changed while waiting for Git.
@@ -173,7 +173,7 @@ priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: reposy
     true
 }
 
-priv fn update_transaction(repo: LocalClone, plan: reposync.UpdatePlan, discard: u64) -> bool
+priv fn update_transaction(repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> bool
     needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic } {
     let cmd = std.sys.command("/usr/bin/env")
     cmd.args = reposync.child_args(.Git, ["update-ref", "--stdin", "--no-deref", "-m", "reposync: update"])
@@ -216,7 +216,7 @@ priv fn update_transaction(repo: LocalClone, plan: reposync.UpdatePlan, discard:
     commit
 }
 
-priv fn apply_update(repo: LocalClone, plan: reposync.UpdatePlan, discard: u64) -> reposync.ApplyResult
+priv fn apply_update(repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> reposync.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
     if !update_matches(repo, plan, discard)? || !update_refs_match(repo, plan) { return .Blocked(.StalePlan) }
     if std.sys.Fs.exists(std.path.join(repo.path, ".git/refs/heads/${plan.branch}.lock")) ?? true {
@@ -224,18 +224,17 @@ priv fn apply_update(repo: LocalClone, plan: reposync.UpdatePlan, discard: u64) 
     }
     if !(overwrite_safety(repo, plan)? is .Safe) { return .Blocked(.StalePlan) }
     let committed = update_transaction(repo, plan, discard) catch {
-        d => if discard == 0 { fail .FastForwardFailed(d) } else { fail .ResetFailed(d) }
+        d => if discard.is_none() { fail .FastForwardFailed(d) } else { fail .ResetFailed(d) }
     }
     if committed { .Applied } else { .Blocked(.StalePlan) }
 }
 
 pub fn fast_forward(repo: LocalClone, plan: reposync.UpdatePlan) -> reposync.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
-    apply_update(repo, plan, 0)?
+    apply_update(repo, plan, .None)?
 }
 
 pub fn reset(repo: LocalClone, plan: reposync.ResetPlan) -> reposync.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
-    if plan.commits_to_discard == 0 { return .Blocked(.StalePlan) }
-    apply_update(repo, plan.update, plan.commits_to_discard)?
+    apply_update(repo, plan.update, .Some(plan.commits_to_discard))?
 }

@@ -19,6 +19,11 @@ test "user defaults" {
     assert !opts.verbose && !opts.include_archived
 }
 
+test "jobs accepts the largest u64" {
+    let opts = parse(argv(["user", "a", "--jobs", "18446744073709551615"]))?
+    assert opts.jobs == std.u64.MAX
+}
+
 test "organization flags and mode selection" {
     let opts = parse(argv(["org", "Example", "--dir", "a b", "--jobs", "1",
         "--verbose", "--include-archived", "--clone-only"]))?

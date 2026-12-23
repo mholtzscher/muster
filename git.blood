@@ -218,10 +218,14 @@ priv fn relation_from_counts(text: str) -> reposync.Relation fails { reposync.Di
     let ahead = std.num.parse_u64(counts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git("invalid ahead count") }
     let behind = std.num.parse_u64(counts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git("invalid behind count") }
     if text != "$ahead\t$behind\n" { fail invalid_git("invalid count format") }
-    if ahead == 0 && behind == 0 { return .Current }
-    if ahead == 0 { return .Behind(behind) }
-    if behind == 0 { return .Ahead(ahead) }
-    .Diverged { ahead, behind }
+    let local = reposync.CommitCount.check(ahead)
+    let remote = reposync.CommitCount.check(behind)
+    if local is .Some(n) {
+        if remote is .Some(m) { return .Diverged { ahead: n, behind: m } }
+        return .Ahead(n)
+    }
+    if remote is .Some(m) { return .Behind(m) }
+    .Current
 }
 
 priv fn compare_tip(path: str, remote: CommitId) -> reposync.Comparison

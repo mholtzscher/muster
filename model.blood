@@ -1,5 +1,8 @@
 namespace reposync
 
+pub type JobCount = u64 where self > 0
+pub type CommitCount = u64 where self > 0
+
 pub enum Target { User(str), Org(str) }
 
 @derive(Copy)
@@ -13,7 +16,7 @@ pub struct Options {
     pub directory: str,
     pub mode: Mode,
     pub include_archived: bool,
-    pub jobs: u64,
+    pub jobs: JobCount,
     pub verbose: bool,
 }
 
@@ -68,9 +71,9 @@ pub struct Comparison {
 @derive(Copy)
 pub enum Relation {
     Current,
-    Behind(u64),
-    Ahead(u64),
-    Diverged { ahead: u64, behind: u64 },
+    Behind(CommitCount),
+    Ahead(CommitCount),
+    Diverged { ahead: CommitCount, behind: CommitCount },
 }
 
 pub enum OverwriteSafety {
@@ -100,7 +103,7 @@ pub struct UpdatePlan {
 
 pub struct ResetPlan {
     pub update: UpdatePlan,
-    pub commits_to_discard: u64,
+    pub commits_to_discard: CommitCount,
 }
 
 pub enum Action {
@@ -127,8 +130,8 @@ pub enum BlockReason {
     NonDefaultBranch { current: str, expected: str },
     MissingUpstream,
     UnexpectedUpstream(str),
-    Ahead(u64),
-    Diverged { ahead: u64, behind: u64 },
+    Ahead(CommitCount),
+    Diverged { ahead: CommitCount, behind: CommitCount },
     FileCollision(Vec<str>),
     IndeterminateSafety,
     StalePlan,
@@ -180,7 +183,7 @@ pub enum JobResult {
 
 pub enum Outcome {
     Cloned,
-    FastForwarded(u64),
+    FastForwarded(CommitCount),
     Reset,
     Skipped(SkipReason),
     Blocked(BlockReason),
