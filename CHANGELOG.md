@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/mholtzscher/muster/compare/v0.2.0...v0.3.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** Use muster instead of reposync in scripts and release downloads. Commands and flags are unchanged.
+
+### Code Refactoring
+
+* **cli:** rename reposync to muster ([#6](https://github.com/mholtzscher/muster/issues/6)) ([702e73f](https://github.com/mholtzscher/muster/commit/702e73f650381a7b4c3c514f3e2fc8c91d5d6959))
+
 ## [0.2.0](https://github.com/mholtzscher/reposync/compare/v0.1.0...v0.2.0) (2026-12-23)
 
 
