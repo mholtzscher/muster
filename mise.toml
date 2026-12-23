@@ -1,5 +1,5 @@
 [tools]
-"github:anomalyco/blood" = "0.0.19"
+"github:anomalyco/blood" = "latest"
 
 [env.BLOOD_CC]
 # Prefer a PATH compiler. NixOS may only expose Clang through nixpkgs.
