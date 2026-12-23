@@ -391,7 +391,7 @@ test "mixed results" {
         let duplicate = f.rows[3].clone()
         f.rows.push(move duplicate)
         let out = f.sync([], 1)?
-        for result in ["1 cloned", "1 archived", "1 blocked", "1 failed"] {
+        for result in ["1 cloned", "1 skipped (archived)", "1 blocked", "1 failed"] {
             assert out.split(result).len() == 2
         }
         assert std.sys.Fs.exists("$good/.git")?

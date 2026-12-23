@@ -207,7 +207,7 @@ pub fn render_summary(report: Report) -> str {
         count_if_present(mut parts, updated, "updated")
         count_if_present(mut parts, reset, "reset")
         count_if_present(mut parts, current, "current")
-        count_if_present(mut parts, archived, "archived")
+        count_if_present(mut parts, archived, "skipped (archived)")
         count_if_present(mut parts, skipped, "skipped")
         count_if_present(mut parts, blocked, "blocked")
         count_if_present(mut parts, failed, "failed")

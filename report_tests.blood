@@ -20,7 +20,7 @@ test "empty, current and mixed summaries account for hidden skips" {
     report.results.push(sample_result(.Blocked(.StalePlan))?)
     assert exit_status(report) == 1
     report.results.push(sample_result(.Failed(.FilesystemFailed("read")))?)
-    assert render_summary(report) == "  1 cloned · 1 updated · 1 reset · 1 current · 1 archived · 2 skipped · 1 blocked · 1 failed\n  Completed in 8.4s"
+    assert render_summary(report) == "  1 cloned · 1 updated · 1 reset · 1 current · 1 skipped (archived) · 2 skipped · 1 blocked · 1 failed\n  Completed in 8.4s"
 }
 
 test "only verbose reports skips and only labels get color" {
