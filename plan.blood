@@ -63,7 +63,7 @@ pub fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action
         .FastForward(_) | .Reset(_) => match safety {
             .Safe => action,
             .Collision(paths) => .Block(.FileCollision(paths)),
-            .Indeterminate => .Block(.IndeterminateSafety),
+            .Indeterminate(reason) => .Block(.IndeterminateSafety(reason)),
         },
         _ => action,
     }
