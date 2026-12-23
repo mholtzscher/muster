@@ -1,0 +1,352 @@
+namespace acceptance.cli
+
+priv fn tool(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.r#test.Asserts } {
+    let path = std.sys.which(name, .AllowScripts) ?? ""
+    assert !path.is_empty()
+    path
+}
+
+priv fn run(home: str, program: str, args: Vec<str>, extra: str, code: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let env: Vec<str> = ["HOME=$home", "PATH=$home/bin", "REAL_GIT=${tool("git")}", "GREP=${tool("grep")}",
+        "SLEEP=${tool("sleep")}", "TERM=xterm-256color", "LC_ALL=C", "SHELL=/bin/sh",
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0"]
+    if !extra.is_empty() { env.push(extra.clone()) }
+    env.push("REPOSYNC_BIN=${binary()}")
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = "$home/work"
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 30000000000
+    if extra.starts_with("LIMIT=") { cmd.stdout = .File { path: "$home/output" } }
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("$program ${std.text.join(args, " ")}: ${result.stderr}", result.status, .Code { code: code })
+    let out = if extra.starts_with("LIMIT=") { std.sys.Fs.read_text("$home/output")? } else { result.stdout.clone() }
+    if program.ends_with("/script") { return out }
+    for stream in [out.clone(), result.stderr.clone()] {
+        for c in stream.chars() {
+            assert c == 9 || c == 10 || (c >= 32 && c != 127 && (c < 8234 || c > 8238))
+        }
+    }
+    if code == 2 {
+        assert out.is_empty()
+        assert !result.stderr.trim().is_empty()
+        return result.stderr.clone()
+    }
+    assert result.stderr.is_empty()
+    out
+}
+
+priv fn binary() -> str needs { std.sys.Env } {
+    std.sys.Env.var("REPOSYNC_BIN") ?? ""
+}
+
+priv fn invoke(home: str, args: Vec<str>, extra: str, code: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    run(home, binary(), args, extra, code)?
+}
+
+priv fn install(home: str, name: str, broken: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let body = if broken { "#!/missing/interpreter\n" } else { std.sys.Fs.read_text("fixtures/cli-$name")? }
+    std.sys.write_text("$home/bin/$name", body)?
+    let _ = run(home, tool("chmod"), ["755", "$home/bin/$name"], "", 0)?
+}
+
+priv fn setup(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("$home/work")?
+    std.sys.Fs.make_dir_all("$home/bin")?
+    for name in ["git", "gh"] { install(home, name, false)? }
+    let rows: Vec<str> = []
+    for name in names {
+        let archived = name == "legacy"
+        rows.push("{\"name\":\"$name\",\"owner\":{\"login\":\"Team\"},\"full_name\":\"Team/$name\",\"archived\":$archived,\"private\":false,\"visibility\":\"public\",\"default_branch\":\"main\",\"fork\":false}")
+    }
+    std.sys.write_text("$home/pages", "[[${std.text.join(rows, ",")}]]\n")?
+}
+
+priv fn seed(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    setup(home, names)?
+    let git = tool("git")
+    run(home, git, ["init", "-b", "main", "$home/source"], "", 0)?
+    run(home, git, ["-C", "$home/source", "-c", "user.name=Test", "-c", "user.email=t@example.org",
+        "commit", "--allow-empty", "-m", "initial"], "", 0)?
+    // Redirect transport only; the stored remote must remain the GitHub URL.
+    let config = "[url \"$home/source\"]\n"
+    for name in names {
+        for suffix in ["", ".git"] { config.push("insteadOf = https://github.com/Team/$name$suffix\n") }
+    }
+    std.sys.write_text("$home/transport", config)?
+}
+
+priv fn words(text: str) -> str {
+    std.text.join(std.text.split_whitespace(text), " ")
+}
+
+priv fn ordered(line: str, first: str, second: str) -> bool {
+    let start = line.find(first) ?? line.len()
+    line.find_from(second, start) catch { NotFound { .. } => return false }
+    true
+}
+
+priv fn entries(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(path)?]
+    names.sort()
+    names
+}
+
+test "help without tools" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let root = "$home/work"
+        setup(home, ["docs"])?
+        for name in ["git", "gh"] {
+            let _ = run(home, tool("rm"), ["$home/bin/$name"], "", 0)?
+        }
+        for sub in ["", "org", "user"] {
+            let args: Vec<str> = if sub.is_empty() { ["--help"] } else { [sub.clone(), "--help"] }
+            let text = words(std.text.lower(invoke(home, args, "", 0)?))
+            assert text.split("usage:").len() == 2
+            if !sub.is_empty() {
+                assert text.contains("--force-update")
+                assert text.contains("local commit")
+                let warning = text.replace("without a ", "without ").replace("no a ", "no ").replace("confirmation", "prompt")
+                assert warning.contains("without prompt") || warning.contains("no prompt")
+            }
+        }
+        assert entries(root)?.is_empty()
+    }
+}
+
+test "invalid arguments precede discovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let root = "$home/work"
+        setup(home, ["docs"])?
+        std.sys.Fs.make_dir_all("$root/�")?
+        let cases: Vec<Vec<str>> = [[], ["org"], ["user", ""], ["other", "team"], ["org", "../bad"],
+            ["user", "a/b"], ["org", "a\nb"], ["org", ".."], ["org", "team", "--dir", ""],
+            ["org", "team", "--clone-only", "--force-update"]]
+        for flag in ["--dir", "--jobs", "--yes", "--update", "--no-update", "--bogus"] {
+            cases.push(["org", "team", flag.clone()])
+        }
+        for n in ["0", "-1", "1.5", "18446744073709551616"] {
+            cases.push(["org", "team", "--jobs", n.clone()])
+        }
+        // Pass a raw non-UTF-8 operand through POSIX argv.
+        let _ = run(home, "/bin/sh", ["-c", r#"exec "$1" org team --dir "$(printf '\377')""#, "sh", binary()], "", 2)?
+        for args in cases {
+            let _ = invoke(home, args, "", 2)?
+            assert !std.sys.Fs.exists("$home/calls")?
+            assert entries(root)? == ["�"]
+            assert entries("$root/�")?.is_empty()
+        }
+    }
+}
+
+test "unavailable tools" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let root = "$home/work"
+        setup(home, ["docs"])?
+        for name in ["git", "gh"] {
+            let _ = run(home, tool("rm"), ["$home/bin/$name"], "", 0)?
+            for broken in [false, true] {
+                if broken { install(home, name, true)? }
+                let err = invoke(home, ["org", "team"], "", 2)?
+                assert std.text.lower(err).contains(name)
+                assert entries(root)?.is_empty()
+            }
+            install(home, name, false)?
+        }
+    }
+}
+
+test "discovery errors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let root = "$home/work"
+        setup(home, ["docs"])?
+        for fault in ["exit", "signal", "broken", "oversize"] {
+            let err = invoke(home, ["org", "team"], "FAULT=$fault", 2)?
+            assert err.len() < 4096
+            assert !err.contains("SECRET")
+            for line in err.lines() { assert !line.trim().starts_with("cloned injected") }
+            let tokens = std.text.split_whitespace(std.text.lower(err).replace(":", " ").replace(".", " ").replace(")", " "))
+            if fault == "exit" { assert tokens.contains("7") }
+            if fault == "signal" {
+                assert tokens.contains("signal")
+                assert tokens.contains("15")
+                assert ordered(std.text.lower(err), "signal", "15")
+            }
+            assert entries(root)?.is_empty()
+        }
+    }
+}
+
+priv fn seconds(text: str) -> f64 needs { std.r#test.Asserts } fails { std.Malformed } {
+    let parts = text.split("Completed in ")
+    assert parts.len() == 2
+    let elapsed = parts[1].split("s")
+    assert elapsed.len() > 1
+    let digits = elapsed[0].split(".")
+    assert digits.len() <= 2
+    for part in digits {
+        assert !part.is_empty()
+        for c in part.chars() { assert c >= 48 && c <= 57 }
+    }
+    std.num.parse_f64(elapsed[0])?
+}
+
+test "modes and reporting" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let root = "$home/work"
+        seed(home, ["docs", "legacy"])?
+        let args: Vec<str> = ["user", "team", "--dir", "new root"]
+        let owner = "$root/new root/Team"
+        let first_args = args.clone()
+        first_args.push("--clone-only")
+        let first = invoke(home, first_args, "DELAY=0.35", 0)?
+        assert seconds(first)? >= 0.3
+        let lines = [words(line) for line in first.lines()]
+        assert lines.contains("cloned docs")
+        assert [line.clone() for line in lines if ordered(line, "Team", "2 repositories") && ordered(line, "2 repositories", "4 jobs")].len() > 0
+        let _ = entries("$owner/docs/.git")?
+        assert !std.sys.Fs.exists("$owner/legacy")?
+        for verbose in [false, true] {
+            let flags = args.clone()
+            if verbose { flags.push("--verbose") }
+            let out = invoke(home, flags, "", 0)?
+            assert [line.clone() for line in out.lines() if ordered(line, "1 current", "1 archived")].len() > 0
+            let _ = seconds(out)?
+            for label in ["0 cloned", "0 updated", "0 blocked", "0 failed", "checked"] { assert !out.contains(label) }
+            assert words(out).contains("current docs") == verbose
+            assert words(out).contains("skipped legacy archived") == verbose
+            if !verbose { assert !out.contains("docs") && !out.contains("legacy") }
+        }
+        args.push("--include-archived")
+        let force = args.clone()
+        force.push("--force-update")
+        let _ = invoke(home, force, "", 0)?
+        let _ = entries("$owner/legacy/.git")?
+        assert invoke(home, args, "", 0)?.contains("2 up to date")
+    }
+}
+
+test "concurrent jobs respect the limit and stream results" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let root = "$home/work"
+        setup(home, ["docs"])?
+        let names: Vec<str> = []
+        for i in 0..17 { names.push(if i < 10 { "r0$i" } else { "r$i" }) }
+        seed(home, names)?
+        for limit in [1u64, 4, 8] {
+            std.sys.write_text("$home/events", "")?
+            let args: Vec<str> = ["org", "team"]
+            if limit != 4 {
+                for flag in ["--jobs", "$limit", "--dir", "$limit"] { args.push(flag.clone()) }
+            }
+            let out = invoke(home, args, "LIMIT=$limit", 0)?
+            let started: Vec<str> = []
+            let active: Set<str> = Set.new()
+            let peak = 0u64
+            for event in std.sys.Fs.read_text("$home/events")?.lines() {
+                let name = event[1..event.len()].clone()
+                if event.starts_with("+") {
+                    started.push(name.clone())
+                    assert active.insert(move name)
+                    peak = std.num.max(peak, active.len())
+                } else {
+                    assert event.starts_with("-")
+                    assert active.remove(name)
+                }
+            }
+            started.sort()
+            assert started == names
+            assert active.is_empty()
+            assert peak == limit
+            let results: Vec<str> = []
+            for line in out.lines() {
+                let fields = std.text.split_whitespace(line)
+                if fields.len() == 2 && fields[0] == "cloned" { results.push(fields[1].clone()) }
+            }
+            if limit > 1 { assert results[0] != "r00" }
+            results.sort()
+            assert results == names
+            let dir = if limit == 4 { "$root/Team" } else { "$root/$limit/Team" }
+            assert entries(dir)? == names
+        }
+    }
+}
+
+priv fn strip_color(text: str) -> str {
+    let plain = ""
+    let start = 0u64
+    for i in 0..text.len() {
+        if text.byte(i) != 27 || i + 1 >= text.len() || text.byte(i + 1) != 91 { continue }
+        let end = i + 2
+        while end < text.len() && (std.text.is_ascii_digit(text.byte(end)) || text.byte(end) == 59) { end += 1 }
+        if end < text.len() && text.byte(end) == 109 {
+            plain.push(text[start..i])
+            start = end + 1
+        }
+    }
+    plain.push(text[start..text.len()])
+    plain
+}
+
+test "terminal progress and color" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["one", "two"])?
+        let darwin = run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin"
+        for color in [true, false] {
+            let args: Vec<str> = if darwin {
+                ["-q", "/dev/null", binary(), "org", "team", "--dir", "$color"]
+            } else {
+                ["-qec", "exec \"$$REPOSYNC_BIN\" org team --dir $color", "/dev/null"]
+            }
+            let extra = if color { "" } else { "NO_COLOR=1" }
+            let out = run(home, tool("script"), args, extra, 0)?
+            let stripped = strip_color(out)
+            assert (stripped != out) == color
+            let plain = stripped.replace("\r\n", "\n")
+            assert plain.contains("\r")
+            let summary = plain.split("2 cloned")
+            assert summary.len() == 2
+            assert !summary[1].contains("checked")
+            assert summary[1].contains("Completed in")
+            let progress = false
+            for line in summary[0].split("\n") {
+                if (line.contains("0/2 checked") || line.contains("1/2 checked")) &&
+                    (line.contains("1 active") || line.contains("2 active")) { progress = true }
+                for n in 3..10 { assert !line.contains("$n active") }
+                // Replay carriage returns and erase-line controls.
+                let visible = ""
+                for part in line.split("\r") {
+                    let clean = part.replace("\x1b[K", "").replace("\x1b[0K", "").replace("\x1b[2K", "")
+                    if clean != part || clean.len() >= visible.len() {
+                        visible = clean.clone()
+                    } else {
+                        visible = "$clean${visible[clean.len()..visible.len()]}"
+                    }
+                }
+                assert !visible.contains("checked") && !visible.contains("active")
+            }
+            assert progress
+        }
+    }
+}

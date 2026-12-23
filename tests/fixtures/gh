@@ -1,0 +1,29 @@
+#!/bin/sh
+case "$1" in
+    version|--version) echo 'gh version 2.70.0' ;;
+    config) [ "$2" = get ] && echo "$PROTO" ;;
+    auth) [ "$2" = status ] && [ "$FAULT" != auth ] ;;
+    api)
+        [ "$FAULT" != auth ] || exit 4
+        for arg do
+            case "${arg#/}" in
+                user|user\?*)
+                    case " $* " in
+                        *" --jq "*|*" -q "*) echo Tester ;;
+                        *) echo '{"login":"Tester"}' ;;
+                    esac
+                    exit 0 ;;
+                orgs/*|users/*|user/*) inventory=yes ;;
+                --paginate) paginate=yes ;;
+                --slurp) slurp=yes ;;
+            esac
+        done
+        [ "$inventory$paginate$slurp" = yesyesyes ] || exit 1
+        echo "$*" > "$HOME/request"
+        case "$FAULT" in
+            page) cat "$HOME/first"; exit 1 ;;
+            json) echo '[' ;;
+            *) cat "$HOME/pages" ;;
+        esac ;;
+    *) exit 1 ;;
+esac

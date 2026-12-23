@@ -30,11 +30,14 @@ description = "Run Blood tests"
 run = "blood test"
 
 [tasks.integration]
-description = "Build and run offline CLI and Git tests with Python 3"
+description = "Build and run offline CLI and Git acceptance tests"
 depends = ["build"]
+dir = "tests"
+env = { REPOSYNC_BIN = "{{ config_root }}/reposync" }
 run = [
-    "python3 tests/cli.py ./reposync",
-    "python3 tests/integration.py ./reposync",
+    "blood test --engine native",
+    "blood check",
+    "blood lint",
 ]
 
 [tasks.verify]
