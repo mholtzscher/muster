@@ -1,0 +1,214 @@
+namespace reposync
+
+priv fn complete(repo: Repository, move outcome: Outcome) -> JobResult {
+    .Complete(RepoResult { id: repo.id.clone(), outcome })
+}
+
+priv fn applied(move result: ApplyResult, move success: Outcome) -> Outcome {
+    match result {
+        .Applied => success,
+        .Blocked(reason) => .Blocked(reason),
+    }
+}
+
+priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
+    needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
+    if repo.archived && !options.include_archived {
+        return complete(repo, .Skipped(.Archived))
+    }
+    let owner = std.path.join(options.directory, repo.id.owner().to_owned())
+    let path = std.path.join(owner, repo.id.name().to_owned())
+    let state = reposync.git.inspect(repo.id, path)?
+    let local = match decide_inspection(options.mode, move state) {
+        .Skip(reason) => return complete(repo, .Skipped(reason)),
+        .Block(reason) => return complete(repo, .Blocked(reason)),
+        .Clone => {
+            let result = reposync.git.clone_repo(repo, path, protocol)?
+            return complete(repo, applied(move result, .Cloned))
+        },
+        .InspectCheckout(found) => found,
+    }
+    let checkout = reposync.git.checkout(local)?
+    match decide_checkout(repo, checkout) {
+        .Skip(reason) => return complete(repo, .Skipped(reason)),
+        .Block(reason) => return complete(repo, .Blocked(reason)),
+        .Fetch => {},
+    }
+    let .Some(branch) = repo.default_branch else {
+        return complete(repo, .Blocked(.UnknownDefaultBranch))
+    }
+    let remote = reposync.git.fetch_default(local, branch)?
+    let comparison = reposync.git.compare(local, remote)?
+    let relation = comparison.relation
+    let action = decide_update(options.mode, branch, move comparison, checkout.changes)
+    let safety = match action {
+        .FastForward(plan) => reposync.git.overwrite_safety(local, plan)?,
+        .Reset(plan) => reposync.git.overwrite_safety(local, plan.update)?,
+        .Skip(reason) => return complete(repo, .Skipped(reason)),
+        .Block(reason) => return complete(repo, .Blocked(reason.clone())),
+        .Clone => return complete(repo, .Blocked(.StalePlan)),
+    }
+    match check_safety(move action, move safety) {
+        .FastForward(plan) => {
+            let .Behind(count) = relation else { return complete(repo, .Blocked(.StalePlan)) }
+            let result = reposync.git.fast_forward(local, plan)?
+            complete(repo, applied(move result, .FastForwarded(count)))
+        },
+        .Reset(plan) => .PendingReset { repo: local, plan },
+        .Block(reason) => complete(repo, .Blocked(reason)),
+        .Skip(reason) => complete(repo, .Skipped(reason)),
+        .Clone => complete(repo, .Blocked(.StalePlan)),
+    }
+}
+
+pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
+    needs { std.sys.Fs, std.sys.Process } {
+    match (try run_repo(repo, options, protocol)) {
+        .Ok(job) => job,
+        .Err(err) => complete(repo, .Failed(err)),
+    }
+}
+
+priv struct Pending {
+    repo: reposync.git.LocalClone,
+    plan: ResetPlan,
+}
+
+priv struct Batch {
+    results: Vec<RepoResult>,
+    resets: Vec<Pending>,
+}
+
+priv fn write_reset_list(bytes: [u8]) -> ()
+    needs { std.sys.Stdio } fails { RunError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe(bytes) catch {
+        std.sys.IoError { .. } => fail .OutputFailed("could not write reset list to stderr"),
+    }
+}
+
+priv fn stdout(text: str) needs { std.sys.Stdio } fails { RunError } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { .. } => fail .OutputFailed("could not write to stdout"),
+    }
+}
+
+priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: bool)
+    needs { std.sys.Stdio } fails { RunError } {
+    if render_result(result, verbose, color) is .Some(line) {
+        match result.outcome {
+            .Blocked(_) | .Failed(_) => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch {
+                    std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
+                }
+            },
+            _ => stdout("$line\n")?,
+        }
+    }
+    batch.results.push(move result)
+}
+
+priv enum WorkerEvent { Started, Finished(JobResult) }
+
+priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, options: Options,
+    checked: u64, total: u64, mut active: u64, progress: bool, color: bool)
+    needs { std.sys.Stdio } fails { RunError } {
+    loop {
+        if progress && active > 0 { stdout("\r${render_progress(checked, total, active)}")? }
+        let event = try channel.recv()
+        if progress && active > 0 { stdout("\r\x1b[2K")? }
+        let .Ok(item) = event else { fail .OutputFailed("completion channel closed") }
+        match item {
+            .Started => { active += 1 },
+            .Finished(job) => {
+                active -= 1
+                match job {
+                    .Complete(result) => record(mut batch, move result, options.verbose, color)?,
+                    .PendingReset { repo, plan } => batch.resets.push(Pending { repo, plan }),
+                }
+                return
+            },
+        }
+    }
+}
+
+priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, progress: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
+    let total = inventory.repositories.len()
+    if total == 0 { return }
+    let max_jobs: u64 = options.jobs
+    let limit = std.num.min(total, max_jobs)
+    // Reserve both events even if a fork runs inline or output fails before a read.
+    let channel = std.sync.Channel.new<WorkerEvent>(2 * limit)
+    let active: u64 = 0
+    let error: Option<RunError> = .None
+    scope {
+        let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let next: u64 = 0
+        for checked in 0..total {
+            while next < total && next - checked < limit {
+                let index = next
+                let task = fork {
+                    let _ = channel.send(.Started)
+                    let job = process_repo(inventory.repositories[index], options, inventory.protocol)
+                    let _ = channel.send(.Finished(job))
+                }
+                handles.push_linear(move task)
+                next += 1
+            }
+            let received = try receive(mut batch, channel, options, checked, total, mut active, progress, color)
+            if received is .Err(err) {
+                error = .Some(err)
+                break
+            }
+        }
+        for task in move handles { std.tasks.Task.join_ok(move task) }
+    }
+    std.sync.Channel.close(channel)
+    std.sync.Channel.release(move channel)
+    if error is .Some(err) { fail err }
+}
+
+priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError } {
+    let count = batch.resets.len()
+    if count == 0 { return }
+    let noun = if count == 1 { "repository" } else { "repositories" }
+    let list = "Resetting $count $noun (--force-update; no prompt)\n"
+    for pending in batch.resets {
+        list.push("${render_reset(pending.repo.id().to_owned(), pending.plan)}\n")
+    }
+    write_reset_list(list)?
+    let resets = std.mem.replace(mut batch.resets, [])
+    for pending in move resets {
+        let outcome = match (try reposync.git.reset(pending.repo, pending.plan)) {
+            .Ok(result) => applied(move result, .Reset),
+            .Err(err) => Outcome.Failed(err),
+        }
+        let result = RepoResult { id: pending.repo.id().to_owned(), outcome }
+        record(mut batch, move result, verbose, color)?
+    }
+}
+
+pub fn sync(options: Options) -> Report
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
+        std.sys.Clock, std.tasks.Tasks }
+    fails { RunError } {
+    let start = std.sys.Clock.now()
+    let inventory = discover(options.target)?
+    reposync.git.prepare_root(options.directory, inventory.repositories)?
+    let total = inventory.repositories.len()
+    let owner = if total > 0 { inventory.repositories[0].id.owner().to_owned() } else {
+        match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+    }
+    let repos = if total == 1 { "repository" } else { "repositories" }
+    let count: u64 = options.jobs
+    let jobs = if count == 1 { "job" } else { "jobs" }
+    stdout("$owner · $total $repos · $count $jobs\n\n")?
+    let term = std.sys.Env.var("TERM") ?? ""
+    let progress = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !term.is_empty() && term != "dumb"
+    let color = progress && std.sys.Env.var("NO_COLOR").is_none()
+    let batch = Batch { results: [], resets: [] }
+    first_pass(mut batch, inventory, options, progress, color)?
+    apply_resets(mut batch, options.verbose, color)?
+    Report { results: batch.results, elapsed_ns: std.sys.Clock.now() - start }
+}

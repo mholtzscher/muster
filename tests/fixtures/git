@@ -1,0 +1,33 @@
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/git.log"
+# The coordinator writes the reset list to stderr before revalidating plans.
+if [ "$INJECT" = stale ] && grep -q gamma "$HOME/stderr" && mkdir "$HOME/injected" 2>/dev/null; then
+    printf 'late edit' > "$VICTIM/tracked"
+fi
+if [ "$INJECT" = swap ] && grep -q 'beta .* -> ' "$HOME/stderr" && mkdir "$HOME/injected" 2>/dev/null; then
+    mv "$VICTIM" "$HOME/original" && mv "$HOME/replacement" "$VICTIM" || exit 8
+fi
+# Snapshot stderr before the first mutating command, including worktree writes.
+if [ "$WATCH" = 1 ]; then
+    case " $* " in
+      *" read-tree -n "*|*" --dry-run "*) ;;
+      *" read-tree "*|*" update-ref "*|*" reset "*|*" checkout "*|*" restore "*)
+        if mkdir "$HOME/first-mutation" 2>/dev/null; then
+            cp "$HOME/stderr" "$HOME/first-mutation/preview" || exit 9
+        fi ;;
+    esac
+fi
+case " $* " in
+  *" clone "*)
+    case "$INJECT" in
+      interrupt)
+        printf 'unfinished' > partial || exit 8
+        exit 7 ;;
+      race)
+        # Git inherits the reserved directory as cwd even after it moves.
+        mv "$FINAL" "$HOME/reserved" && mkdir "$FINAL" &&
+            printf 'mine' > "$FINAL/keep" &&
+            ls -di "$FINAL" > "$HOME/inode" || exit 8 ;;
+    esac
+esac
+exec "$REAL" "$@"

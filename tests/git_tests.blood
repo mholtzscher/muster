@@ -1,0 +1,754 @@
+namespace acceptance.git
+
+@derive(std.Json)
+priv struct Owner {
+    login: str,
+}
+
+@derive(std.Json)
+priv struct Repository {
+    name: str,
+    owner: Owner,
+    full_name: str,
+    private: bool,
+    visibility: str,
+    default_branch: str = "main",
+    archived: bool,
+    fork: bool,
+}
+
+priv struct Options {
+    owner: str = "Acme",
+    empty: bool = false,
+    missing: bool = false,
+    archived: bool = false,
+    fork: bool = false,
+    private: bool = false,
+}
+
+priv struct Fixture {
+    home: str,
+    root: str,
+    owner: str,
+    seed: str,
+    real: str,
+    binary: str,
+    rows: Vec<Repository>,
+}
+
+priv fn tool(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.which(name, .BinaryOnly) ?? "/missing/$name"
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn run(cmd: std.sys.Command, code: u8 = 0) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != .Code(code) {
+        std.r#test.fail_msg("${cmd.program} ${cmd.args}: expected $code, got ${result.status}: ${result.stdout}${result.stderr}")
+    }
+    result.stdout.trim()
+}
+
+priv fn Fixture.command(f: Fixture, cwd: str, program: str, args: Vec<str>, extra: Vec<str> = []) -> std.sys.Command {
+    let h = f.home
+    let ceiling = std.path.parent(h) ?? "/"
+    let env: Vec<str> = ["HOME=$h", "PATH=$h:/bin:/usr/bin", "REAL=${f.real}", "GIT_CONFIG_NOSYSTEM=1",
+               "GIT_CONFIG_GLOBAL=$h/config", "GIT_CEILING_DIRECTORIES=$ceiling",
+               "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"]
+    for e in extra {
+        env.push(e.clone())
+    }
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.env = .Some(move env)
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 45000000000
+    cmd
+}
+
+priv fn Fixture.git(f: Fixture, path: str, args: Vec<str>) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    run(f.command(path, f.real, args))?
+}
+
+priv fn Fixture.head(f: Fixture, path: str) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    f.git(path, ["rev-parse", "HEAD"])?
+}
+
+priv fn Fixture.commit(f: Fixture, path: str, message: str, tracked: str = "") -> str
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    if !tracked.is_empty() {
+        std.sys.write_text("$path/tracked", tracked)?
+    }
+    f.git(path, ["add", "-A"])?
+    f.git(path, ["commit", "--allow-empty", "-m", message.clone()])?
+    f.head(path)?
+}
+
+priv fn setup(home: str) -> Fixture
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let root = "$home/checkout root"
+    let f = Fixture {
+        home: home.clone(), root: root.clone(), owner: "$root/Acme", seed: "$home/seed",
+        real: tool("git"), binary: std.sys.Env.var("REPOSYNC_BIN") ?? "/missing/reposync", rows: [],
+    }
+    for name in ["mkdir", "ls", "grep", "mv", "cp", "cat", "mkfifo"] {
+        run(f.command(home, tool("ln"), ["-s", tool(name), name.clone()]))?
+    }
+    for name in ["git", "gh"] {
+        std.sys.write_text("$home/$name", read("fixtures/$name")?)?
+        run(f.command(home, tool("chmod"), ["700", name.clone()]))?
+    }
+    f.git(home, ["config", "--global", "user.name", "Fixture"])?
+    f.git(home, ["config", "--global", "user.email", "test@example.invalid"])?
+    f.git(home, ["config", "--global", "init.defaultBranch", "main"])?
+    for prefix in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
+        f.git(home, ["config", "--global", "--add", "url.file://$home/bare/.insteadOf", prefix.clone()])?
+    }
+    std.sys.Fs.make_dir_all(f.seed)?
+    f.git(f.seed, ["init"])?
+    std.sys.write_text("${f.seed}/.gitignore", "ignored\nspare\n")?
+    f.commit(f.seed, "base", "base")?
+    move f
+}
+
+priv fn Fixture.publish(f: Fixture, name: str, branch: str = "main", owner: str = "Acme")
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let _ = f.git(f.seed, ["push", "--force", "${f.home}/bare/$owner/$name.git", "HEAD:refs/heads/$branch"])?
+}
+
+priv fn Fixture.add(mut f: Fixture, name: str, options: Options = Options {}) -> str
+
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let owner = options.owner
+    f.rows.push(Repository {
+        name: name.clone(), owner: Owner { login: owner.clone() }, full_name: "$owner/$name",
+        private: options.private, visibility: if options.private { "private" } else { "public" },
+        archived: options.archived, fork: options.fork,
+    })
+    if !options.missing {
+        f.git(f.home, ["init", "--bare", "${f.home}/bare/$owner/$name.git"])?
+        if !options.empty {
+            f.publish(name, "main", owner)?
+        }
+    }
+    "${f.root}/$owner/$name"
+}
+
+priv fn Fixture.log(f: Fixture) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    read("${f.home}/git.log")?
+}
+
+priv fn Fixture.sync(f: Fixture, flags: Vec<str> = [], code: u8 = 0, extra: Vec<str> = [],
+                     target: Vec<str> = ["org", "acme"], proto: str = "https", broken: bool = false) -> str
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let h = f.home
+    let pages = if f.rows.len() > 1 {
+        let first = std.json.encode(f.rows.slice(0, 1))
+        std.sys.write_text("$h/first", "[$first]")?
+        let rest = std.json.encode(f.rows.slice(1, f.rows.len()))
+        "[$first,$rest]"
+    } else {
+        let rows = std.json.encode(f.rows)
+        "[$rows]"
+    }
+    std.sys.write_text("$h/pages", pages)?
+    std.sys.write_text("$h/git.log", "")?
+    let args: Vec<str> = [target[0].clone(), target[1].clone(), "--dir", f.root.clone()]
+    if !broken {
+        args.push("--verbose")
+    }
+    for flag in flags {
+        args.push(flag.clone())
+    }
+    let env = extra.clone()
+    env.push("PROTO=$proto")
+    let cmd = f.command(h, f.binary, args, env)
+    if broken {
+        // Wait for the only FIFO reader to exit before exec, guaranteeing EPIPE.
+        cmd.program = "/bin/sh"
+        cmd.args = ["-ec", r#"mkfifo pipe; : <pipe & reader=$!; exec 2>pipe; wait "$reader"; exec "$@" </dev/null"#, "sh", f.binary.clone()]
+        for arg in args {
+            cmd.args.push(arg.clone())
+        }
+    } else {
+        cmd.stderr = .File { path: "$h/stderr" }
+    }
+    let result = std.sys.Process.run_status(cmd)?
+    let errors = if broken { result.stderr.clone() } else { read("$h/stderr")? }
+    let output = "${result.stdout}$errors"
+    if result.status != .Code(code) {
+        std.r#test.fail_msg("expected $code, got ${result.status}: $output${f.log()?}")
+    }
+    move output
+}
+
+priv fn Fixture.os(f: Fixture, name: str, args: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    run(f.command(f.home, tool(name), args))?
+}
+
+priv fn Fixture.files(f: Fixture, path: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list(path)? {
+        let name = entry.name
+        if name == ".git" {
+            continue
+        }
+        let child = "$path/$name"
+        let kind = std.sys.Fs.lstat(child)?.kind
+        if kind == .Dir {
+            for file in f.files(child)? {
+                files.push("$name/$file")
+            }
+        } else if kind == .Symlink {
+            let dest = f.os("readlink", [child.clone()])?
+            files.push("$name -> $dest")
+        } else {
+            files.push("$name:${read(child)?}")
+        }
+    }
+    files.sort()
+    move files
+}
+
+priv fn Fixture.state(f: Fixture, path: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let state: Vec<str> = [read("$path/.git/HEAD")?, f.head(path)?, f.git(path, ["ls-files", "--stage"])?,
+                           read("$path/.git/config")?]
+    for file in f.files(path)? {
+        state.push(file.clone())
+    }
+    move state
+}
+
+priv fn Fixture.states(f: Fixture, paths: Vec<str>) -> Vec<Vec<str>>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let states: Vec<Vec<str>> = []
+    for path in paths {
+        states.push(f.state(path)?)
+    }
+    move states
+}
+
+priv fn Fixture.matches(f: Fixture, text: str, pattern: str, expected: bool = true)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    std.sys.write_text("${f.home}/output", text)?
+    let code: u8 = if expected { 0 } else { 1 }
+    let _ = run(f.command(f.home, tool("grep"), ["-Eq", pattern.clone(), "output"]), code)?
+}
+
+priv fn Fixture.no_updates(f: Fixture)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    f.matches(f.log()?, r"(^|[^[:alnum:]_])(clone|fetch|reset)([^[:alnum:]_]|$)", false)?
+    assert !std.sys.Fs.exists(f.owner)?
+}
+
+priv fn Fixture.pending(mut f: Fixture) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let paths: Vec<str> = [f.add("alpha")?, f.add("beta")?]
+    f.sync()?
+    f.commit(paths[0], "alpha", "alpha")?
+    f.commit(paths[1], "beta", "beta")?
+    move paths
+}
+
+priv fn Fixture.forged(mut f: Fixture, kind: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let path = f.add(kind)?
+    f.sync()?
+    let local = f.commit(path, "local", "mine")?
+    let remote = f.commit(f.seed, "remote", "theirs")?
+    f.publish(kind)?
+    f.git(path, ["fetch", "origin"])?
+    // Make the remote appear to descend from the local-only commit.
+    if kind == "replace" {
+        f.git(path, ["replace", "--graft", remote.clone(), local.clone()])?
+    } else {
+        write("$path/.git/info/grafts", "$remote $local\n")?
+    }
+    assert f.git(path, ["merge-base", local.clone(), remote.clone()])? == local
+    let before = f.state(path)?
+    f.matches(f.sync([], 1)?, "blocked[[:space:]]+$kind([^[:alnum:]_]|$)")?
+    assert f.state(path)? == before
+}
+
+priv fn write(path: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, data)?
+}
+
+test "clone default remote" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.git(f.home, ["config", "--global", "clone.defaultRemoteName", "upstream"])?
+        let path = f.add("custom")?
+        f.sync()?
+        assert f.git(path, ["remote"])? == "origin"
+        assert f.git(path, ["rev-parse", "--abbrev-ref", "@{upstream}"])? == "origin/main"
+        let tip = f.commit(f.seed, "advance", "new")?
+        f.publish("custom")?
+        f.sync()?
+        assert f.head(path)? == tip
+    }
+}
+
+test "grafts" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.forged("grafts")?
+    }
+}
+
+test "replace refs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.forged("replace")?
+    }
+}
+
+test "git destination" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.add("good")?
+        f.add(".git", Options { missing: true })?
+        f.sync([], 2)?
+        f.no_updates()?
+    }
+}
+
+test "closed stderr" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let paths = f.pending()?
+        let before = f.states(paths)?
+        f.sync(["--force-update"], 2, ["WATCH=1"], ["org", "acme"], "https", true)?
+        assert !std.sys.Fs.exists("${f.home}/first-mutation")?
+        assert f.states(paths)? == before
+    }
+}
+
+test "replaced checkout" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let paths = f.pending()?
+        let victim = paths[1]
+        let before = f.state(victim)?
+        f.os("cp", ["-a", victim.clone(), "replacement"])?
+        let out = f.sync(["--force-update", "--jobs", "1"], 1, ["INJECT=swap", "VICTIM=$victim"])?
+        f.matches(out, r"blocked[[:space:]]+beta([^[:alnum:]_]|$).*stale")?
+        assert f.state("${f.home}/original")? == before
+        assert f.state(victim)? == before
+        assert f.head(paths[0])? == f.head(f.seed)?
+    }
+}
+
+test "reset order" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let paths = f.pending()?
+        let target = f.head(f.seed)?
+        let old = [f.head(paths[0])?, f.head(paths[1])?]
+        f.sync(["--force-update"], 0, ["WATCH=1"])?
+        let preview = read("${f.home}/first-mutation/preview")?
+        let names = ["alpha", "beta"]
+        for i in 0..2 {
+            let name = names[i]
+            f.matches(preview, "^[[:space:]]*$name[[:space:]]+main[[:space:]]+${old[i][0..7]}[a-f0-9]*[[:space:]]+->[[:space:]]+${target[0..7]}[a-f0-9]*[[:space:]]+1 local commit([^[:alnum:]_]|$)")?
+            assert f.head(paths[i])? == target
+        }
+    }
+}
+
+test "mixed results" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.add("private", Options { missing: true, private: true })?
+        std.sys.Fs.make_dir_all(f.add("occupied")?)?
+        f.add("archive", Options { archived: true })?
+        let good = f.add("good")?
+        let duplicate = f.rows[3].clone()
+        f.rows.push(move duplicate)
+        let out = f.sync([], 1)?
+        for result in ["1 cloned", "1 archived", "1 blocked", "1 failed"] {
+            assert out.split(result).len() == 2
+        }
+        assert std.sys.Fs.exists("$good/.git")?
+        f.rows = f.rows.slice(2, f.rows.len())
+        let _ = f.sync()?
+    }
+}
+
+test "incomplete inventory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.add("good")?
+        f.add("second")?
+        let saved = f.rows.clone()
+        for fault in ["page", "json", "auth", "owner", "name", "duplicate", "root"] {
+            f.rows = saved.clone()
+            if fault == "owner" {
+                f.rows[1].owner.login = "Other"
+            }
+            if fault == "name" {
+                f.rows[1].name = "../escape"
+            }
+            if fault == "duplicate" {
+                let duplicate = saved[0].clone()
+                duplicate.archived = true
+                f.rows.push(move duplicate)
+            }
+            if fault == "root" {
+                write(f.root, "occupied")?
+            }
+            f.sync(["--force-update"], 2, ["FAULT=$fault"])?
+            f.no_updates()?
+        }
+    }
+}
+
+test "discovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        f.sync()?
+        for (owner, lower, kind, query, endpoint, proto) in [
+            ("Tester", "tester", "user", "affiliation=owner", "user/repos", "ssh"),
+            ("Other", "other", "user", "type=owner", "users/other/repos", "https"),
+            ("Acme", "acme", "org", "type=all", "orgs/acme/repos", "https"),
+        ] {
+            f.rows.clear()
+            let fork = f.add("Fork", Options { owner: owner.clone(), fork: true })?
+            let second = f.add("Second", Options { owner: owner.clone(), private: owner != "Other" })?
+            let duplicate = f.rows[0].clone()
+            f.rows.push(move duplicate)
+            f.sync([], 0, [], [kind.clone(), lower.clone()], proto)?
+            let request = std.text.ascii_lower_str(read("${f.home}/request")?)
+            assert request.contains(endpoint)
+            assert request.contains(query)
+            assert f.log()?.split("clone ").len() == 3
+            assert std.sys.Fs.lstat("$second/.git")?.kind == .Dir
+            let url = f.git(fork, ["config", "remote.origin.url"])?
+            if proto == "ssh" {
+                assert url.starts_with("git@") || url.starts_with("ssh://")
+            } else {
+                assert url.starts_with("https://")
+            }
+        }
+    }
+}
+
+test "interrupted clone and replaced destination" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let done = f.add("done")?
+        f.sync()?
+        let before = f.state(done)?
+        let new = f.add("new")?
+        let interrupted = f.sync([], 1, ["INJECT=interrupt"])?
+        f.matches(interrupted, r"failed[[:space:]]+new([^[:alnum:]_]|$)")?
+        assert read("$new/partial")? == "unfinished"
+        let partial = std.sys.Fs.lstat(new)?.inode
+        let retry = f.sync([], 1)?
+        f.matches(retry, r"blocked[[:space:]]+new([^[:alnum:]_]|$)")?
+        assert !f.log()?.contains("clone ")
+        assert std.sys.Fs.lstat(new)?.inode == partial
+        assert read("$new/partial")? == "unfinished"
+        f.os("mv", [new.clone(), "incomplete"])?
+        let orphan = "${f.owner}/.reposync-abandoned"
+        std.sys.Fs.make_dir_all(orphan)?
+        write("$orphan/keep", "mine")?
+        f.sync()?
+        assert f.log()?.split("clone ").len() == 2
+        let published = f.state(new)?
+        f.sync()?
+        assert f.state(done)? == before
+        assert f.state(new)? == published
+        assert read("${f.home}/incomplete/partial")? == "unfinished"
+        assert read("$orphan/keep")? == "mine"
+        let race = f.add("race")?
+        let replaced = f.sync([], 1, ["INJECT=race", "FINAL=$race"])?
+        f.matches(replaced, r"failed[[:space:]]+race([^[:alnum:]_]|$)")?
+        let inode = std.sys.Fs.lstat(race)?.inode
+        assert read("${f.home}/inode")?.trim().starts_with("$inode ")
+        assert std.sys.Fs.list(race)?.len() == 1
+        assert read("$race/keep")? == "mine"
+        assert f.head("${f.home}/reserved")? == f.head(f.seed)?
+    }
+}
+
+test "identity" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let names = ["host", "owner", "absent", "multi", "valid"]
+        let paths: Vec<str> = []
+        for name in names {
+            paths.push(f.add(name)?)
+        }
+        f.sync()?
+        for (i, url) in [(0u64, "https://example.invalid/Acme/host"), (1u64, "git@github.com:Other/owner.git"),
+                         (4u64, "ssh://git@github.com/ACME/VALID")] {
+            f.git(paths[i], ["remote", "set-url", "origin", url.clone()])?
+        }
+        f.git(paths[2], ["remote", "remove", "origin"])?
+        f.git(paths[3], ["config", "--add", "remote.origin.url", "git@github.com:Other/multi"])?
+        f.git(f.owner, ["init"])?
+        f.git(f.owner, ["remote", "add", "origin", "https://github.com/Acme/nested.git"])?
+        let nested = f.add("nested")?
+        std.sys.Fs.make_dir_all(nested)?
+        let link = f.add("link")?
+        f.os("ln", ["-s", paths[4].clone(), link.clone()])?
+        let before = f.states(paths)?
+        let out = f.sync(["--clone-only"], 1)?
+        for name in ["host", "owner", "absent", "multi", "nested", "link"] {
+            f.matches(out, "blocked[[:space:]]+$name([^[:alnum:]_]|$)")?
+        }
+        f.matches(out, r"skipped[[:space:]]+valid([^[:alnum:]_]|$)")?
+        assert std.sys.Fs.lstat(link)?.kind == .Symlink
+        assert std.sys.Fs.list(nested)?.is_empty()
+        assert f.states(paths)? == before
+    }
+}
+
+test "archive and fetch scope" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let live = f.add("live")?
+        let archive = f.add("legacy", Options { archived: true })?
+        f.publish("live", "topic")?
+        f.sync()?
+        assert !std.sys.Fs.exists(archive)?
+        f.sync(["--clone-only", "--include-archived"])?
+        let old = f.state(archive)?
+        let topic = f.git(live, ["rev-parse", "origin/topic"])?
+        let tip = f.commit(f.seed, "advance", "new")?
+        f.publish("live")?
+        f.publish("legacy")?
+        f.publish("live", "topic")?
+        f.git(f.seed, ["push", "${f.home}/bare/Acme/live.git", "HEAD:refs/tags/new"])?
+        let missing = f.add("missing")?
+        f.sync(["--clone-only"])?
+        f.matches(f.log()?, "^(.* )?fetch ", false)?
+        assert f.head(live)? == topic
+        assert std.sys.Fs.exists("$missing/.git")?
+        f.sync()?
+        assert f.state(archive)? == old
+        assert f.head(live)? == tip
+        assert f.git(live, ["rev-parse", "origin/topic"])? == topic
+        assert f.git(live, ["tag"])? == ""
+        f.sync(["--include-archived"])?
+        assert f.head(archive)? == tip
+    }
+}
+
+test "checkout guards" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let current = f.add("current")?
+        let empty = f.add("empty", Options { empty: true })?
+        f.sync()?
+        write("$current/tracked", "edited")?
+        f.publish("empty")?
+        f.sync()?
+        assert read("$current/tracked")? == "edited"
+        assert !std.sys.Fs.exists("$empty/tracked")?
+        assert f.git(empty, ["branch", "--list"])? == ""
+        f.rows.clear()
+        let names = ["dirty", "staged", "detached", "feature", "renamed", "wrong", "unset", "busy"]
+        let paths: Vec<str> = []
+        for name in names {
+            paths.push(f.add(name)?)
+        }
+        f.sync()?
+        let owner = f.owner
+        for name in ["dirty", "staged"] {
+            write("$owner/$name/tracked", "mine")?
+        }
+        f.git("$owner/staged", ["add", "tracked"])?
+        f.git("$owner/detached", ["checkout", "--detach"])?
+        f.git("$owner/feature", ["checkout", "-b", "work"])?
+        f.git("$owner/wrong", ["config", "branch.main.merge", "refs/heads/other"])?
+        f.git("$owner/unset", ["branch", "--unset-upstream"])?
+        write("$owner/busy/.git/MERGE_HEAD", "${f.head(f.seed)?}\n")?
+        f.commit(f.seed, "advance", "remote")?
+        for i in 0..names.len() {
+            if names[i] == "renamed" {
+                f.rows[i].default_branch = "trunk"
+                f.publish(names[i], "trunk")?
+            } else {
+                f.publish(names[i])?
+            }
+        }
+        let before = f.states(paths)?
+        for force in [false, true] {
+            let flags: Vec<str> = if force { ["--force-update"] } else { [] }
+            let out = f.sync(flags, 1)?
+            for name in names {
+                f.matches(out, "blocked[[:space:]]+$name([^[:alnum:]_]|$)")?
+            }
+            f.matches(out, r"feature([^[:alnum:]_]|$).*work.*main")?
+            f.matches(out, r"renamed([^[:alnum:]_]|$).*main.*trunk")?
+            assert f.states(paths)? == before
+        }
+    }
+}
+
+test "history and failed fetch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let ahead = f.add("ahead")?
+        let rewritten = f.add("rewritten")?
+        let stale = f.add("stale")?
+        f.sync()?
+        f.commit(ahead, "local")?
+        f.commit(f.seed, "original")?
+        f.publish("rewritten")?
+        f.publish("stale")?
+        f.git(rewritten, ["pull", "--ff-only"])?
+        f.git(stale, ["fetch"])?
+        f.os("mv", ["bare/Acme/stale.git", "offline"])?
+        f.git(f.seed, ["reset", "--hard", "HEAD~"])?
+        f.commit(f.seed, "replacement")?
+        f.commit(f.seed, "another")?
+        f.publish("rewritten")?
+        let paths: Vec<str> = [ahead.clone(), rewritten.clone(), stale.clone()]
+        let before = f.states(paths)?
+        let out = f.sync([], 1)?
+        f.matches(out, r"blocked[[:space:]]+ahead[^[:alnum:]_](.*[^[:alnum:]_])?1([^[:alnum:]_]|$)")?
+        f.matches(out, r"blocked[[:space:]]+rewritten[^[:alnum:]_](.*[^[:alnum:]_])?1[^[:alnum:]_](.*[^[:alnum:]_])?2([^[:alnum:]_]|$)")?
+        f.matches(out, r"failed[[:space:]]+stale([^[:alnum:]_]|$)")?
+        assert f.states(paths)? == before
+        f.sync(["--force-update"], 1)?
+        assert f.state(stale)? == before[2]
+        for name in ["ahead", "rewritten"] {
+            assert f.head("${f.owner}/$name")? == f.head("${f.home}/bare/Acme/$name.git")?
+        }
+    }
+}
+
+test "force batch and stale plan" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let names = ["alpha", "beta", "gamma", "healthy", "modified"]
+        for name in names {
+            f.add(name)?
+        }
+        f.sync()?
+        let stale = "${f.owner}/gamma"
+        let dirty = "${f.owner}/modified"
+        for name in ["alpha", "beta", "gamma", "modified"] {
+            f.commit("${f.owner}/$name", "local", "local")?
+        }
+        write("$dirty/tracked", "mine")?
+        let protected = f.state(dirty)?
+        let old = f.head(stale)?
+        let tip = f.commit(f.seed, "remote", "remote")?
+        for name in names {
+            f.publish(name)?
+        }
+        f.add("zzlast")?
+        f.sync(["--force-update", "--jobs", "1"], 1, ["INJECT=stale", "VICTIM=$stale"])?
+        for name in ["alpha", "beta", "healthy", "zzlast"] {
+            let path = "${f.owner}/$name"
+            assert f.head(path)? == tip
+            assert read("$path/tracked")? == "remote"
+        }
+        assert std.sys.Fs.exists("${f.home}/injected")?
+        assert f.state(dirty)? == protected
+        assert f.head(stale)? == old
+        assert read("$stale/tracked")? == "late edit"
+    }
+}
+
+test "collisions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        for suffix in ["0", "1"] {
+            f.rows.clear()
+            let base = f.git(f.seed, ["rev-list", "--max-parents=0", "HEAD"])?
+            f.git(f.seed, ["reset", "--hard", move base])?
+            let kinds = ["safe", "file", "ignored", "prefix", "directory", "symlink"]
+            let paths: Vec<str> = []
+            for kind in kinds {
+                paths.push(f.add("$kind$suffix")?)
+            }
+            f.sync()?
+            let flags: Vec<str> = []
+            if suffix == "1" {
+                flags.push("--force-update")
+                for path in paths {
+                    f.commit(path, "local")?
+                }
+            }
+            let safe = paths[0]
+            write("$safe/spare", "keep")?
+            write("$safe/scratch", "keep")?
+            write("${paths[1]}/incoming", "mine")?
+            write("${paths[2]}/ignored", "mine")?
+            write("${paths[3]}/folder", "mine")?
+            std.sys.Fs.make_dir_all("${paths[4]}/incoming")?
+            write("${paths[4]}/incoming/child", "mine")?
+            f.os("ln", ["-s", f.home.clone(), "${paths[5]}/folder"])?
+            std.sys.Fs.make_dir_all("${f.seed}/folder")?
+            write("${f.seed}/incoming", "new")?
+            write("${f.seed}/folder/leaf", "new")?
+            f.commit(f.seed, "incoming")?
+            write("${f.seed}/ignored", "new")?
+            f.git(f.seed, ["add", "-f", "ignored"])?
+            let tip = f.commit(f.seed, "ignored target")?
+            for kind in kinds {
+                f.publish("$kind$suffix")?
+            }
+            let blocked = paths.slice(1, paths.len())
+            let before = f.states(blocked)?
+            let out = f.sync(flags, 1)?
+            for i in 1..kinds.len() {
+                f.matches(out, "blocked[[:space:]]+${kinds[i]}$suffix([^[:alnum:]_]|$)")?
+            }
+            assert f.states(blocked)? == before
+            assert !std.sys.Fs.exists("${f.home}/leaf")?
+            assert f.head(safe)? == tip
+            for name in ["spare", "scratch"] {
+                assert read("$safe/$name")? == "keep"
+            }
+        }
+    }
+}

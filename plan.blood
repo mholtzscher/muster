@@ -1,0 +1,70 @@
+namespace reposync
+
+pub fn decide_inspection(mode: Mode, move state: LocalState) -> InspectionDecision {
+    match state {
+        .Missing => .Clone,
+        .Conflict(reason) => .Block(.Conflict(reason)),
+        .MatchingClone(repo) => {
+            if mode is .CloneOnly { return .Skip(.AlreadyCloned) }
+            .InspectCheckout(repo)
+        },
+    }
+}
+
+pub fn decide_checkout(repo: Repository, checkout: Checkout) -> CheckoutDecision {
+    match checkout.head {
+        .Unborn => .Skip(.UnbornBranch),
+        .Detached => .Block(.DetachedHead),
+        .Branch(branch) => {
+            let .Some(expected) = repo.default_branch else { return .Block(.UnknownDefaultBranch) }
+            if branch.name != expected {
+                return .Block(.NonDefaultBranch { current: branch.name.clone(), expected: expected.clone() })
+            }
+            match branch.tracking {
+                .None => .Block(.MissingUpstream),
+                .Other(name) => .Block(.UnexpectedUpstream(name.clone())),
+                .Expected => .Fetch,
+            }
+        },
+    }
+}
+
+pub fn decide_update(
+    mode: Mode,
+    branch: str,
+    move comparison: Comparison,
+    changes: TrackedChanges,
+) -> Action {
+    if mode is .CloneOnly { return .Skip(.AlreadyCloned) }
+    let discard: Option<CommitCount> = match comparison.relation {
+        .Current => return .Skip(.UpToDate),
+        .Behind(_) => .None,
+        .Ahead(n) => {
+            if mode is .Sync { return .Block(.Ahead(n)) }
+            .Some(n)
+        },
+        .Diverged { ahead, behind } => {
+            if mode is .Sync { return .Block(.Diverged { ahead, behind }) }
+            .Some(ahead)
+        },
+    }
+    if changes is .Modified { return .Block(.DirtyWorkingTree) }
+    let update = UpdatePlan {
+        branch: branch.clone(),
+        current_commit: comparison.local,
+        target_commit: comparison.remote,
+    }
+    let .Some(count) = discard else { return .FastForward(update) }
+    .Reset(ResetPlan { update, commits_to_discard: count })
+}
+
+pub fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action {
+    match action {
+        .FastForward(_) | .Reset(_) => match safety {
+            .Safe => action,
+            .Collision(paths) => .Block(.FileCollision(paths)),
+            .Indeterminate => .Block(.IndeterminateSafety),
+        },
+        _ => action,
+    }
+}

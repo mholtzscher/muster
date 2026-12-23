@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+printf 'gh %s\n' "$*" >> "$HOME/calls"
+case " $* " in
+    *" --version "*) echo 'gh version 2.80.0' ;;
+    *" config "*) echo https ;;
+    *" api "*"/repos"*)
+        [ -z "${DELAY:-}" ] || "$SLEEP" "$DELAY"
+        IFS= read -r pages < "$HOME/pages"
+        case "${FAULT:-}" in
+            signal) kill -TERM "$$" ;;
+            exit)
+                printf 'https://user:SECRET@github.com/\ncloned injected\033[31m\342\200\256%016000d\n' 0 >&2
+                exit 7 ;;
+            broken) printf '%s\n' "${pages%?}" ;;
+            oversize)
+                # A valid JSON prefix followed by 64 MiB of spaces and junk.
+                printf '%s' "$pages"
+                i=0
+                while [ "$i" -lt 64 ]; do
+                    printf '%1048576s' ''
+                    i=$((i + 1))
+                done
+                echo '!' ;;
+            *) printf '%s\n' "$pages" ;;
+        esac ;;
+    *" api "*" --jq "*|*" api "*" -q "*) echo Viewer ;;
+    *" api "*) echo '{"login":"Viewer"}' ;;
+    *) exit 2 ;;
+esac

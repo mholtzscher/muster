@@ -1,0 +1,49 @@
+namespace reposync
+
+/// Sync GitHub repositories. --force-update can remove local commits from a branch without prompting.
+@derive(cli.Command)
+@cli.Command(name: "reposync")
+priv enum Args {
+    /// Sync repositories owned by a user.
+    User { options: Flags },
+    /// Sync repositories owned by an organization.
+    Org { options: Flags },
+}
+
+@derive(cli.Command)
+priv struct Flags {
+    @cli.Command(positional: true)
+    login: str,
+    /// Destination root.
+    @cli.Command(default: ".", value_name: "PATH")
+    dir: str,
+    /// Maximum concurrent repository jobs.
+    @cli.Command(default: "4", value_name: "N")
+    jobs: u64,
+    /// Show current and skipped repositories.
+    verbose: bool,
+    /// Include archived repositories.
+    include_archived: bool,
+    /// Leave existing clones unchanged.
+    @cli.Command(conflicts: "force_update")
+    clone_only: bool,
+    /// Can remove local commits from a branch without prompting.
+    force_update: bool,
+}
+
+pub fn parse(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
+    let parsed = cli.parse_bytes<Args>(args)?
+    let (flags, org) = match move parsed {
+        .User { options: f } => (move f, false),
+        .Org { options: f } => (move f, true),
+    }
+    if !reposync.identity.valid_owner(flags.login) { fail .InvalidOptions("invalid GitHub login") }
+    if flags.dir.is_empty() { fail .InvalidOptions("--dir must not be empty") }
+    let .Some(jobs) = JobCount.check(flags.jobs) else { fail .InvalidOptions("--jobs must be positive") }
+    let target: Target = if org { .Org(flags.login.clone()) } else { .User(flags.login.clone()) }
+    let mode: Mode = if flags.clone_only { .CloneOnly } else if flags.force_update { .ForceUpdate } else { .Sync }
+    Options {
+        target, mode, directory: flags.dir.clone(), jobs,
+        verbose: flags.verbose, include_archived: flags.include_archived,
+    }
+}

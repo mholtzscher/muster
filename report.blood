@@ -1,0 +1,232 @@
+namespace reposync
+
+// Repository names and commit IDs are validated by their constructors.
+// Other display fields have a byte budget after escaping (two per line at most).
+priv fn visible(text: str) -> str {
+    if text.contains("@") || text.contains("=") { return "[redacted]" }
+    escaped_field(text)
+}
+
+// Git permits @ and = in ref names. Keep URL and token checks for all fields.
+priv fn visible_branch(text: str) -> str {
+    if text.contains(":") { return "[redacted]" }
+    escaped_field(text)
+}
+
+priv fn escaped_field(text: str) -> str {
+    if text.contains("://") || text.contains("ghp_") || text.contains("github_pat_") {
+        return "[redacted]"
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let decoded = std.text.decode_char(text, i)
+        let c = decoded.c
+        let end = i + decoded.len
+        if out.len() >= 144 {
+            out.push("...")
+            break
+        }
+        if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c < 32 || (c >= 127 && c <= 159) || c == 0x061c ||
+            (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+            (c >= 0x2060 && c <= 0x206f) || c == 0xfeff {
+            out.push("\\u{")
+            let hex = "0123456789abcdef"
+            for index in 0..4 {
+                let shift = 12 - index * 4
+                let digit = (c.to_u64() >> shift) & 15
+                out.push(hex[digit..digit + 1])
+            }
+            out.push("}")
+        } else {
+            out.push(text[i..end])
+        }
+        i = end
+    }
+    out
+}
+
+priv fn tool_name(tool: Tool) -> str {
+    match tool { .Git => "git", .Gh => "gh" }
+}
+
+// Do not forward subprocess detail: it may contain secrets or raw stderr.
+priv fn diagnostic(d: Diagnostic) -> str {
+    let reason = match d.failure {
+        .Spawn => "could not start",
+        .Timeout => "timed out",
+        .Truncated => "output truncated",
+        .InvalidOutput => "invalid output",
+        .Terminated(status) => match status {
+            .Code { code } => "exit code $code",
+            .Signal { number } => "signal $number",
+            .Unknown => "unknown termination status",
+        },
+    }
+    "${tool_name(d.tool)}: $reason"
+}
+
+pub fn render_run_error(err: RunError) -> str {
+    let cause = match err {
+        .InvalidOptions(msg) => "invalid options: ${visible(msg)}",
+        .MissingTool(tool) => "missing ${tool_name(tool)}; install ${tool_name(tool)} and check PATH",
+        .AuthenticationFailed(d) => "GitHub authentication required (${diagnostic(d)})\n\n  Run `gh auth login` to authenticate.",
+        .DiscoveryFailed(d) => "repository discovery failed (${diagnostic(d)})",
+        .InvalidDestination(msg) => "invalid destination: ${visible(msg)}",
+        .OutputFailed(msg) => "output failed: ${visible(msg)}",
+    }
+    "error: $cause"
+}
+
+pub const CLONE_RETRY_HINT: str = "; inspect destination before retrying"
+
+priv fn failure_text(err: RepoError) -> str {
+    match err {
+        .InspectFailed(d) => "inspection failed (${diagnostic(d)})",
+        .CloneFailed(d) => "clone failed (${diagnostic(d)})${CLONE_RETRY_HINT}",
+        .FetchFailed(d) => "fetch failed (${diagnostic(d)})",
+        .CompareFailed(d) => "comparison failed (${diagnostic(d)})",
+        .FastForwardFailed(d) => "fast-forward failed (${diagnostic(d)}); inspect index and worktree before retrying",
+        .ResetFailed(d) => "reset failed (${diagnostic(d)}); inspect index and worktree before retrying",
+        .FilesystemFailed(msg) => "filesystem error: ${visible(msg)}",
+    }
+}
+
+priv fn commit_text(n: CommitCount, qualifier: str = "") -> str {
+    let count: u64 = n
+    let noun = if count == 1 { "commit" } else { "commits" }
+    if qualifier.is_empty() { return "$count $noun" }
+    "$count $qualifier $noun"
+}
+
+priv fn blocked_text(reason: BlockReason) -> str {
+    match reason {
+        .Conflict(why) => match why {
+            .NotRepository => "destination is not a repository",
+            .OriginMissing => "missing origin",
+            .OriginMismatch => "origin mismatch",
+            .UnsafePath => "unsafe path",
+        },
+        .DirtyWorkingTree => "uncommitted changes",
+        .DetachedHead => "detached HEAD",
+        .UnknownDefaultBranch => "unknown default branch",
+        .NonDefaultBranch { current, expected } => "on ${visible_branch(current)}, expected ${visible_branch(expected)}",
+        .MissingUpstream => "missing upstream",
+        .UnexpectedUpstream(name) => "unexpected upstream ${visible_branch(name)}",
+        .Ahead(n) => commit_text(n, "local"),
+        .Diverged { ahead, behind } => "${commit_text(ahead, "local")}, ${commit_text(behind, "remote")}",
+        .FileCollision(paths) => "would overwrite ${visible(paths[0])}",
+        .IndeterminateSafety => "cannot verify file safety",
+        .StalePlan => "stale plan; rerun to recheck",
+    }
+}
+
+priv fn result_line(name: str, label: str, code: str, color: bool, detail: str) -> str {
+    let line = "  "
+    if color { line.push("\x1b[${code}m") }
+    line.push(label)
+    if color { line.push("\x1b[0m") }
+    line.push("          "[label.len()..])
+    line.push(name)
+    if !detail.is_empty() {
+        line.push("  ")
+        line.push(detail)
+    }
+    line
+}
+
+priv fn render_result(result: RepoResult, verbose: bool, color: bool) -> Option<str> {
+    let name = result.id.name()
+    let line = match result.outcome {
+        .Cloned => result_line(name, "cloned", "32", color, ""),
+        .FastForwarded(n) => result_line(name, "updated", "36", color, commit_text(n)),
+        .Reset => result_line(name, "reset", "35", color, ""),
+        .Blocked(why) => result_line(name, "blocked", "33", color, blocked_text(why)),
+        .Failed(err) => result_line(name, "failed", "31", color, failure_text(err)),
+        .Skipped(why) => {
+            if !verbose { return .None }
+            match why {
+                .UpToDate => result_line(name, "current", "2", color, ""),
+                .Archived => result_line(name, "skipped", "2", color, "archived"),
+                .AlreadyCloned => result_line(name, "skipped", "2", color, "already cloned"),
+                .UnbornBranch => result_line(name, "skipped", "2", color, "unborn branch"),
+            }
+        },
+    }
+    .Some(line)
+}
+
+pub fn render_progress(checked: u64, total: u64, active: u64) -> str {
+    "  $checked/$total checked · $active active"
+}
+
+pub fn render_reset(repo: reposync.identity.RepoId, plan: ResetPlan) -> str {
+    let old = plan.update.current_commit.value()
+    let target = plan.update.target_commit.value()
+    reset_line(repo, plan.update.branch, old, target, plan.commits_to_discard)
+}
+
+priv fn reset_line(repo: reposync.identity.RepoId, branch: str, old: str, target: str, n: CommitCount) -> str {
+    "${repo.name()}  ${visible_branch(branch)}  ${old[..7]} -> ${target[..7]}  ${commit_text(n, "local")}"
+}
+
+priv fn count_if_present(mut parts: Vec<str>, n: u64, label: str) -> () {
+    if n > 0 { parts.push("$n $label") }
+}
+
+pub fn render_summary(report: Report) -> str {
+    let cloned: u64 = 0
+    let updated: u64 = 0
+    let reset: u64 = 0
+    let current: u64 = 0
+    let archived: u64 = 0
+    let skipped: u64 = 0
+    let blocked: u64 = 0
+    let failed: u64 = 0
+    for result in report.results {
+        match result.outcome {
+            .Cloned => { cloned += 1 },
+            .FastForwarded(_) => { updated += 1 },
+            .Reset => { reset += 1 },
+            .Skipped(why) => match why {
+                .UpToDate => { current += 1 },
+                .Archived => { archived += 1 },
+                _ => { skipped += 1 },
+            },
+            .Blocked(_) => { blocked += 1 },
+            .Failed(_) => { failed += 1 },
+        }
+    }
+    let parts: Vec<str> = []
+    if report.results.is_empty() {
+        parts.push("No repositories found")
+    } else if current == report.results.len() {
+        parts.push("$current up to date")
+    } else {
+        count_if_present(mut parts, cloned, "cloned")
+        count_if_present(mut parts, updated, "updated")
+        count_if_present(mut parts, reset, "reset")
+        count_if_present(mut parts, current, "current")
+        count_if_present(mut parts, archived, "archived")
+        count_if_present(mut parts, skipped, "skipped")
+        count_if_present(mut parts, blocked, "blocked")
+        count_if_present(mut parts, failed, "failed")
+    }
+    let tenths = (report.elapsed_ns / 1000000 + 50) / 100
+    let summary = std.text.join(parts, " · ")
+    "  $summary\n  Completed in ${tenths / 10}.${tenths % 10}s"
+}
+
+pub fn exit_status(report: Report) -> u8 {
+    for result in report.results {
+        match result.outcome {
+            .Blocked(_) | .Failed(_) => return 1,
+            _ => (),
+        }
+    }
+    0
+}

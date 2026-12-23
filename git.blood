@@ -1,0 +1,246 @@
+namespace reposync.git
+
+priv fn invalid_git(detail: str) -> reposync.Diagnostic {
+    reposync.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: detail.clone() }
+}
+
+priv fn matches_origin(id: reposync.identity.RepoId, url: str) -> bool {
+    for prefix in ["https://github.com/", "ssh://git@github.com/", "git@github.com:"] {
+        if url.len() <= prefix.len() || !url.is_char_boundary(prefix.len()) { continue }
+        if !url[0..prefix.len()].eq_ignore_ascii_case(prefix) { continue }
+        let parts = url[prefix.len()..url.len()].clone().split("/")
+        if parts.len() != 2 { return false }
+        let name = parts[1].clone()
+        if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+        let .Ok(origin) = try reposync.identity.RepoId.new(parts[0].clone(), move name) else { return false }
+        return reposync.identity.same(id, origin)
+    }
+    false
+}
+
+priv fn entry_stat(path: str) -> Option<std.sys.Stat>
+    needs { std.sys.Fs } fails { reposync.RepoError } {
+    match (try std.sys.Fs.lstat(path)) {
+        .Ok(info) => .Some(info),
+        .Err(e) if e.kind is .NotFound => .None,
+        .Err(_) => fail .FilesystemFailed("cannot inspect path"),
+    }
+}
+
+priv fn entry_kind(path: str) -> Option<std.sys.FileKind>
+    needs { std.sys.Fs } fails { reposync.RepoError } {
+    let .Some(info) = entry_stat(path)? else { return .None }
+    .Some(info.kind)
+}
+
+priv fn probe_git(path: str, args: Vec<str>) -> Option<str>
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let out = reposync.capture(.Git, args, path)?
+    if out.status is .Code { code: 1 } && out.stdout.is_empty() && out.stderr.is_empty() {
+        return .None
+    }
+    let .Code { code: 0 } = out.status else {
+        fail reposync.Diagnostic { tool: .Git, failure: .Terminated(out.status), detail: "git probe failed" }
+    }
+    let text = std.text.from_utf8(out.stdout) catch {
+        std.Malformed { .. } => fail invalid_git("invalid git text"),
+    }
+    .Some(move text)
+}
+
+priv fn config_values(path: str, key: str) -> Option<str>
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    probe_git(path, ["config", "--get-all", key.clone()])?
+}
+
+priv fn identify_root(id: reposync.identity.RepoId, path: str,
+    root_id: std.sys.FileId, metadata_id: std.sys.FileId) -> reposync.LocalState
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let layout = reposync.checked_text(.Git, ["rev-parse", "--show-prefix", "--git-dir",
+        "--git-common-dir", "--is-inside-work-tree"], path)?
+    if layout != "\n.git\n.git\ntrue\n" { return .Conflict(.UnsafePath) }
+    // remote get-url expands insteadOf; identity belongs to the configured URL.
+    let .Some(raw) = config_values(path, "remote.origin.url")? else { return .Conflict(.OriginMissing) }
+    if !raw.ends_with("\n") || !matches_origin(id, raw[0..raw.len() - 1]) {
+        return .Conflict(.OriginMismatch)
+    }
+    .MatchingClone(LocalClone { id: id.clone(), path: path.clone(),
+        root_id: .Some(root_id), metadata_id: .Some(metadata_id) })
+}
+
+// A linked ref directory can redirect a fetch even with a private .git.
+priv fn private_refs(dir: str) -> bool needs { std.sys.Fs } fails { reposync.RepoError } {
+    let pending: Vec<str> = [dir.clone()]
+    loop {
+        let .Ok(current) = try pending.pop() else { break }
+        let entries = std.sys.Fs.list(current) catch {
+            std.sys.IoError { .. } => fail .FilesystemFailed("cannot inspect git metadata"),
+        }
+        for entry in entries {
+            match entry.kind {
+                .File => (),
+                .Dir => pending.push(std.path.join(current, entry.name)),
+                .Symlink | .Other => return false,
+            }
+        }
+    }
+    true
+}
+
+pub fn inspect(id: reposync.identity.RepoId, path: str) -> reposync.LocalState
+    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+    let prefix = if path.starts_with("/") { "/" } else { "." }
+    if path.is_empty() || path.contains("\0") || path.ends_with("/") { return .Conflict(.UnsafePath) }
+    for part in path.split("/") {
+        if part == "." || part.is_empty() { continue }
+        if part == ".." || part.eq_ignore_ascii_case(".git") { return .Conflict(.UnsafePath) }
+        prefix = std.path.join(prefix, part)
+        if entry_kind(prefix)? is .Some(.Symlink) { return .Conflict(.UnsafePath) }
+    }
+    let .Some(root) = entry_stat(path)? else { return .Missing }
+    if !(root.kind is .Dir) { return .Conflict(.NotRepository) }
+    let dir = "$path/.git"
+    let .Some(metadata) = entry_stat(dir)? else { return .Conflict(.NotRepository) }
+    let .Some(root_id) = root.file_id() else { return .Conflict(.UnsafePath) }
+    let .Some(metadata_id) = metadata.file_id() else { return .Conflict(.UnsafePath) }
+    if !(metadata.kind is .Dir) || root_id == metadata_id ||
+        entry_kind("$dir/info")? is .Some(.Symlink) || entry_kind("$dir/info/grafts")?.is_some() ||
+        entry_kind("$dir/commondir")?.is_some() ||
+        entry_kind("$dir/worktrees")?.is_some() { return .Conflict(.UnsafePath) }
+    for part in ["HEAD", "config", "objects", "refs", "logs", "index", "packed-refs",
+        "FETCH_HEAD", "shallow", "reftable"] {
+        if entry_kind("$dir/$part")? is .Some(.Symlink) { return .Conflict(.UnsafePath) }
+    }
+    for part in ["refs", "logs"] {
+        if entry_kind("$dir/$part")? is .Some(.Dir) && !private_refs("$dir/$part")? {
+            return .Conflict(.UnsafePath)
+        }
+    }
+    match (try identify_root(id, path, root_id, metadata_id)) {
+        .Ok(state) => state,
+        .Err(e) => fail .InspectFailed(move e),
+    }
+}
+
+priv fn branch_tracking(path: str, name: str) -> reposync.Tracking
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let .Some(remote) = config_values(path, "branch.$name.remote")? else { return .None }
+    let .Some(merge) = config_values(path, "branch.$name.merge")? else { return .None }
+    if remote != "origin\n" || merge != "refs/heads/$name\n" {
+        if merge.starts_with("refs/heads/") {
+            return .Other("${remote.trim()}/${merge[11..merge.len()].clone().trim()}")
+        }
+        return .Other("${remote.trim()}/${merge.trim()}")
+    }
+    let upstream = reposync.checked_text(.Git, ["for-each-ref", "--format=%(upstream)",
+        "refs/heads/$name"], path)?
+    if upstream != "refs/remotes/origin/$name\n" { return .Other(upstream.trim()) }
+    .Expected
+}
+
+priv fn observe_checkout(path: str) -> reposync.Checkout
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let head: reposync.Head = .Detached
+    if probe_git(path, ["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])? is .Some(raw) {
+        if !raw.starts_with("refs/heads/") || !raw.ends_with("\n") || raw.len() <= 12 {
+            fail invalid_git("invalid symbolic HEAD")
+        }
+        let name = raw[11..raw.len() - 1].clone()
+        let found = probe_git(path, ["show-ref", "--verify", "--quiet", "refs/heads/$name"])?
+        if found.is_none() {
+            head = .Unborn
+        } else {
+            let tracking = branch_tracking(path, name)?
+            head = .Branch(reposync.Branch { name, tracking })
+        }
+    }
+    let status = reposync.checked_text(.Git, ["--no-optional-locks", "status", "--porcelain=v1",
+        "--untracked-files=no", "--ignore-submodules=none"], path)?
+    reposync.Checkout { head, changes: if status.is_empty() { .Clean } else { .Modified } }
+}
+
+pub fn checkout(repo: LocalClone) -> reposync.Checkout
+    needs { std.sys.Process } fails { reposync.RepoError } {
+    match (try observe_checkout(repo.path)) {
+        .Ok(state) => state,
+        .Err(e) => fail .InspectFailed(move e),
+    }
+}
+
+priv fn resolve_commit(path: str, revision: str) -> CommitId
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let raw = reposync.checked_text(.Git, ["rev-parse", "--verify", "--end-of-options",
+        "${revision}^{commit}"], path)?
+    if (raw.len() != 41 && raw.len() != 65) || !raw.ends_with("\n") {
+        fail invalid_git("invalid commit length")
+    }
+    let value = raw[0..raw.len() - 1].clone()
+    for c in value.chars() {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            fail invalid_git("invalid commit name")
+        }
+    }
+    CommitId { value }
+}
+
+priv fn fetch_tip(path: str, branch: str) -> CommitId
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let source = "refs/heads/$branch"
+    let target = "refs/remotes/origin/$branch"
+    // Never let a branch introduce another destination or wildcard mapping.
+    if branch.is_empty() || branch.starts_with("-") || branch == "HEAD" ||
+        branch.contains("\0") || branch.contains(":") || branch.contains("*") {
+        fail invalid_git("invalid branch")
+    }
+    let _ = reposync.checked_text(.Git, ["check-ref-format", source.clone()], path)?
+    if probe_git(path, ["symbolic-ref", "--quiet", target.clone()])?.is_some() {
+        fail invalid_git("symbolic tracking ref")
+    }
+    // Empty refmap suppresses opportunistic updates from remote.origin.fetch.
+    let _ = reposync.checked_text(.Git, ["fetch", "--no-auto-maintenance", "--no-tags", "--no-prune", "--no-prune-tags",
+        "--no-recurse-submodules", "--refmap=", "origin", "+$source:$target"], path)?
+    let tip = resolve_commit(path, "FETCH_HEAD")?
+    if resolve_commit(path, target)?.value != tip.value { fail invalid_git("tracking tip changed") }
+    tip
+}
+
+pub fn fetch_default(repo: LocalClone, branch: str) -> CommitId
+    needs { std.sys.Process } fails { reposync.RepoError } {
+    match (try fetch_tip(repo.path, branch)) {
+        .Ok(tip) => tip,
+        .Err(e) => fail .FetchFailed(move e),
+    }
+}
+
+priv fn relation_from_counts(text: str) -> reposync.Relation fails { reposync.Diagnostic } {
+    let counts = text.trim().split("\t")
+    if counts.len() != 2 { fail invalid_git("invalid commit counts") }
+    let ahead = std.num.parse_u64(counts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git("invalid ahead count") }
+    let behind = std.num.parse_u64(counts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git("invalid behind count") }
+    if text != "$ahead\t$behind\n" { fail invalid_git("invalid count format") }
+    let local = reposync.CommitCount.check(ahead)
+    let remote = reposync.CommitCount.check(behind)
+    if local is .Some(n) {
+        if remote is .Some(m) { return .Diverged { ahead: n, behind: m } }
+        return .Ahead(n)
+    }
+    if remote is .Some(m) { return .Behind(m) }
+    .Current
+}
+
+priv fn compare_tip(path: str, remote: CommitId) -> reposync.Comparison
+    needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let local = resolve_commit(path, "HEAD")?
+    let counts = reposync.checked_text(.Git, ["rev-list", "--left-right", "--count",
+        "${local.value}...${remote.value}", "--"], path)?
+    let relation = relation_from_counts(counts)?
+    reposync.Comparison { local, remote: remote.clone(), relation }
+}
+
+pub fn compare(repo: LocalClone, remote: CommitId) -> reposync.Comparison
+    needs { std.sys.Process } fails { reposync.RepoError } {
+    match (try compare_tip(repo.path, remote)) {
+        .Ok(result) => result,
+        .Err(e) => fail .CompareFailed(move e),
+    }
+}

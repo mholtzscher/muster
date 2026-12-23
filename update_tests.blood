@@ -1,0 +1,198 @@
+namespace reposync.git
+
+priv fn update_git(path: str, args: Vec<str>) -> str needs { std.sys.Process } fails { reposync.Diagnostic } {
+    reposync.checked_text(.Git, args, path)?.trim()
+}
+
+priv fn update_fixture(path: str) -> LocalClone
+    needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic, std.sys.IoError, reposync.identity.IdentityError, reposync.RepoError } {
+    update_git(path, ["init", "-q", "-b", "source"])?
+    update_git(path, ["config", "user.email", "test@example.org"])?
+    update_git(path, ["config", "user.name", "Test"])?
+    update_git(path, ["config", "commit.gpgsign", "false"])?
+    update_git(path, ["remote", "add", "origin", "https://github.com/Owner/project.git"])?
+    std.sys.write_text("$path/.gitignore", "ignored/\nleaf\nkeep\n")?
+    update_git(path, ["add", "-f", ".gitignore"])?
+    update_git(path, ["commit", "-qm", "base"])?
+    std.sys.Fs.make_dir_all("$path/ignored")?
+    std.sys.write_text("$path/ignored/file", "target")?
+    std.sys.write_text("$path/leaf", "target")?
+    update_git(path, ["add", "-f", "ignored/file", "leaf"])?
+    update_git(path, ["commit", "-qm", "target"])?
+    update_git(path, ["update-ref", "refs/remotes/origin/main", "source"])?
+    update_git(path, ["switch", "-qc", "main", "source~"])?
+    update_git(path, ["branch", "--set-upstream-to=origin/main"])?
+    let id = reposync.identity.RepoId.new("Owner", "project")?
+    let .MatchingClone(repo) = inspect(id, path)? else { fail reposync.RepoError.FilesystemFailed("fixture inspection failed") }
+    repo
+}
+
+priv fn update_fixture_plan(path: str) -> reposync.UpdatePlan needs { std.sys.Process } fails { reposync.Diagnostic } {
+    reposync.UpdatePlan {
+        branch: "main",
+        current_commit: CommitId { value: update_git(path, ["rev-parse", "HEAD"])? },
+        target_commit: CommitId { value: update_git(path, ["rev-parse", "origin/main"])? },
+    }
+}
+
+test "update protects ignored descendants and symlink prefixes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        assert overwrite_safety(repo, plan)? is .Safe
+        std.sys.Fs.make_dir_all(tmp.join("ignored")?)?
+        std.sys.write_text(tmp.join("ignored/file")?, "local")?
+        assert overwrite_safety(repo, plan)? is .Collision(_)
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        assert std.sys.Fs.read_text(tmp.join("ignored/file")?)? == "local"
+        std.sys.Fs.rename(tmp.join("ignored")?, tmp.join("other")?)?
+        std.sys.Fs.symlink("other", tmp.join("ignored")?)?
+        assert overwrite_safety(repo, plan)? is .Collision(_)
+        std.sys.Fs.rename(tmp.join("ignored")?, tmp.join("link")?)?
+        std.sys.Fs.make_dir_all(tmp.join("leaf")?)?
+        std.sys.write_text(tmp.join("leaf/local")?, "local")?
+        assert overwrite_safety(repo, plan)? is .Collision(_)
+        assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?
+    }
+}
+
+test "update refuses hidden changes, pending operations and stale tracking refs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["update-index", "--assume-unchanged", ".gitignore"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate
+        update_git(repo.path, ["update-index", "--no-assume-unchanged", ".gitignore"])?
+        std.sys.Fs.make_dir_all(tmp.join(".git/sequencer")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate
+        std.sys.Fs.rename(tmp.join(".git/sequencer")?, tmp.join("finished")?)?
+        update_git(repo.path, ["update-ref", "refs/remotes/origin/main", "HEAD"])?
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        update_git(repo.path, ["update-ref", "refs/remotes/origin/main", "source"])?
+        std.sys.write_text(tmp.join("keep")?, "ignored")?
+        std.sys.write_text(tmp.join("local")?, "untracked")?
+        assert fast_forward(repo, plan)? is .Applied
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.target_commit.value
+        assert std.sys.Fs.read_text(tmp.join("keep")?)? == "ignored"
+        assert std.sys.Fs.read_text(tmp.join("local")?)? == "untracked"
+        assert std.sys.Fs.read_text(tmp.join("ignored/file")?)? == "target"
+    }
+}
+
+test "diverged reset revalidates collision and pins the exact target" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        update_git(repo.path, ["commit", "--allow-empty", "-qm", "local"])?
+        let plan = reposync.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 1 }
+        let stale = reposync.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 2 }
+        assert reset(repo, stale)? is .Blocked(.StalePlan)
+        assert fast_forward(repo, plan.update)? is .Blocked(.StalePlan)
+        update_git(repo.path, ["remote", "set-url", "origin", "https://github.com/Other/project.git"])?
+        assert reset(repo, plan)? is .Blocked(.StalePlan)
+        update_git(repo.path, ["remote", "set-url", "origin", "https://github.com/Owner/project.git"])?
+        update_git(repo.path, ["config", "branch.main.merge", "refs/heads/other"])?
+        assert reset(repo, plan)? is .Blocked(.StalePlan)
+        update_git(repo.path, ["config", "branch.main.merge", "refs/heads/main"])?
+        std.sys.write_text(tmp.join(".gitignore")?, "changed")?
+        assert reset(repo, plan)? is .Blocked(.StalePlan)
+        update_git(repo.path, ["add", ".gitignore"])?
+        assert reset(repo, plan)? is .Blocked(.StalePlan)
+        update_git(repo.path, ["restore", "--source=HEAD", "--staged", "--worktree", ".gitignore"])?
+        std.sys.write_text(tmp.join("leaf")?, "local")?
+        assert reset(repo, plan)? is .Blocked(.StalePlan)
+        assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "local"
+        std.sys.Fs.rename(tmp.join("leaf")?, tmp.join("keep")?)?
+        assert reset(repo, plan)? is .Applied
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.update.target_commit.value
+        assert std.sys.Fs.read_text(tmp.join("keep")?)? == "local"
+        assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "target"
+    }
+}
+
+test "ref changes before prepare block without changing the checkout" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["update-ref", "refs/remotes/origin/main", "HEAD"])?
+        assert !update_transaction(repo, plan, .None)?
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
+        assert !std.sys.Fs.exists(tmp.join("leaf")?)?
+    }
+}
+
+test "late branch lock prevents checkout and index changes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        std.sys.write_text(tmp.join(".git/refs/heads/main.lock")?, "")?
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        assert !std.sys.Fs.exists(tmp.join("leaf")?)?
+        // Exercise the writer directly to simulate a lock taken after validation.
+        assert (try update_transaction(repo, plan, .None)).is_err()
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
+        assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?
+        assert !std.sys.Fs.exists(tmp.join("leaf")?)?
+    }
+}
+
+test "prepared transaction aborts on a late collision and releases both refs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        assert overwrite_safety(repo, plan)? is .Safe
+        std.sys.write_text(tmp.join("leaf")?, "protected")?
+        assert !update_transaction(repo, plan, .None)?
+        assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "protected"
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
+        assert !std.sys.Fs.exists(tmp.join(".git/refs/heads/main.lock")?)?
+        assert !std.sys.Fs.exists(tmp.join(".git/refs/remotes/origin/main.lock")?)?
+        assert !std.sys.Fs.exists(tmp.join(".git/HEAD.lock")?)?
+        std.sys.Fs.rename(tmp.join("leaf")?, tmp.join("keep")?)?
+        assert fast_forward(repo, plan)? is .Applied
+    }
+}
+
+test "same origin and commits cannot authorize replacement root or metadata" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let path = tmp.join("checkout")?
+        std.sys.Fs.make_dir_all(path)?
+        let repo = update_fixture(path)?
+        let plan = update_fixture_plan(path)?
+        let saved = tmp.join("saved")?
+        std.sys.Fs.rename(path, saved)?
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.rename("$saved/.git", "$path/.git")?
+        std.sys.Fs.rename("$saved/.gitignore", "$path/.gitignore")?
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        assert !update_transaction(repo, plan, .None)?
+        assert !std.sys.Fs.exists("$path/leaf")?
+        std.sys.Fs.rename("$path/.git", "$saved/.git")?
+        std.sys.Fs.rename("$path/.gitignore", "$saved/.gitignore")?
+        std.sys.Fs.rename(path, tmp.join("empty")?)?
+        std.sys.Fs.rename(saved, path)?
+        assert update_identity(repo)?
+        let replacement = tmp.join("replacement")?
+        std.sys.Fs.make_dir_all(replacement)?
+        let other = update_fixture(replacement)?
+        std.sys.Fs.rename("$path/.git", tmp.join("original")?)?
+        std.sys.Fs.rename("${other.path}/.git", "$path/.git")?
+        let replacement_plan = update_fixture_plan(path)?
+        assert fast_forward(repo, replacement_plan)? is .Blocked(.StalePlan)
+        assert !update_transaction(repo, replacement_plan, .None)?
+        assert !std.sys.Fs.exists("$path/leaf")?
+    }
+}

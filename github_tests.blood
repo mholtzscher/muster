@@ -1,0 +1,77 @@
+namespace reposync
+
+priv fn github_fixture() -> str {
+    r#"{"owner":{"login":"Alice"},"name":"Demo","default_branch":null,"archived":false,"visibility":"public","fork":true}"#
+}
+
+test "github account lookup only suggests login for gh exit 4" {
+    let auth = github_account_error(Diagnostic {
+        tool: .Gh, failure: .Terminated(.Code { code: 4 }), detail: "authentication required",
+    })
+    assert auth is .AuthenticationFailed(_)
+    let network = github_account_error(Diagnostic {
+        tool: .Gh, failure: .Terminated(.Code { code: 1 }), detail: "connection refused",
+    })
+    let .DiscoveryFailed(d) = network else {
+        assert false
+        return
+    }
+    assert d.tool is .Gh
+    assert d.failure is .Terminated(.Code { code: 1 })
+    assert d.detail == "connection refused"
+    let timeout = github_account_error(Diagnostic { tool: .Gh, failure: .Timeout, detail: "timeout" })
+    assert timeout is .DiscoveryFailed(_)
+}
+
+test "github endpoints and protocol preference" {
+    let own = github_query(.User("alice"), "Alice")
+    assert own.endpoint == "/user/repos?affiliation=owner"
+    assert !own.public_only
+    let other = github_query(.User("Alice"), "Bob")
+    assert other.endpoint == "/users/Alice/repos?type=owner"
+    assert other.public_only
+    let org = github_query(.Org("Alice"), "Bob")
+    assert org.endpoint == "/orgs/Alice/repos?type=all"
+    assert !org.public_only
+    assert github_protocol("ssh\n")? is .Ssh
+    assert github_protocol("https\n")? is .Https
+    assert (try github_protocol("git")).is_err()
+}
+
+test "github slurped pages retain canonical names forks and archives" {
+    let query = github_query(.User("alice"), "Alice")
+    let fork = github_fixture()
+    let archive = fork.replace("Demo", "Old").replace("false", "true").replace("public", "private").replace("null", "\"main\"")
+    let pages = "[[$fork],[$fork,$archive]]\n"
+    let repos = github_inventory(query, pages)?
+    assert repos.len() == 2
+    assert repos[0].id.owner() == "Alice"
+    assert repos[0].id.name() == "Demo"
+    assert repos[0].default_branch.is_none()
+    assert repos[1].id.name() == "Old"
+    assert repos[1].archived
+    assert repos[1].default_branch == .Some("main")
+    assert github_inventory(query, "[[]]")?.is_empty()
+    let org = github_query(.Org("alice"), "Bob")
+    assert github_inventory(org, pages.replace("private", "internal"))?.len() == 2
+    let other = github_query(.User("alice"), "Bob")
+    assert (try github_inventory(other, pages)).is_err()
+    assert github_inventory(other, "[[$fork]]")?.len() == 1
+}
+
+test "github rejects malformed or conflicting pages as a whole" {
+    let query = github_query(.Org("Alice"), "Bob")
+    let row = github_fixture()
+    for bad in ["", "[]", "[$row]", "[[$row],", "[[$row],[]]", "[[$row],[{}]]", "[[$row]] false"] {
+        assert (try github_inventory(query, bad)).is_err()
+    }
+    for bad in [
+        row.replace("Demo", ".."), row.replace("Demo", "a/b"), row.replace("Alice", "Bob"),
+        row.replace("Alice", "ALICE"), row.replace("Demo", "demo"), row.replace("false", "true"),
+        row.replace("public", "unknown"), row.replace("public", "private"), row.replace("null", "\"main\""),
+        row.replace("default_branch", "unknown"), row.replace("archived", "unknown"),
+        row.replace("fork", "private"), row.replace("null", "42"), row.replace("null", "\"\""),
+    ] {
+        assert (try github_inventory(query, "[[$row],[$bad]]")).is_err()
+    }
+}
