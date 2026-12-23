@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 priv fn complete(repo: Repository, move outcome: Outcome) -> JobResult {
     .Complete(RepoResult { id: repo.id.clone(), outcome })
@@ -18,17 +18,17 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
     }
     let owner = std.path.join(options.directory, repo.id.owner().to_owned())
     let path = std.path.join(owner, repo.id.name().to_owned())
-    let state = reposync.git.inspect(repo.id, path)?
+    let state = muster.git.inspect(repo.id, path)?
     let local = match decide_inspection(options.mode, move state) {
         .Skip(reason) => return complete(repo, .Skipped(reason)),
         .Block(reason) => return complete(repo, .Blocked(reason)),
         .Clone => {
-            let result = reposync.git.clone_repo(repo, path, protocol)?
+            let result = muster.git.clone_repo(repo, path, protocol)?
             return complete(repo, applied(move result, .Cloned))
         },
         .InspectCheckout(found) => found,
     }
-    let checkout = reposync.git.checkout(local)?
+    let checkout = muster.git.checkout(local)?
     match decide_checkout(repo, checkout) {
         .Skip(reason) => return complete(repo, .Skipped(reason)),
         .Block(reason) => return complete(repo, .Blocked(reason)),
@@ -37,13 +37,13 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
     let .Some(branch) = repo.default_branch else {
         return complete(repo, .Blocked(.UnknownDefaultBranch))
     }
-    let remote = reposync.git.fetch_default(local, branch)?
-    let comparison = reposync.git.compare(local, remote)?
+    let remote = muster.git.fetch_default(local, branch)?
+    let comparison = muster.git.compare(local, remote)?
     let relation = comparison.relation
     let action = decide_update(options.mode, branch, move comparison, checkout.changes)
     let safety = match action {
-        .FastForward(plan) => reposync.git.overwrite_safety(local, plan)?,
-        .Reset(plan) => reposync.git.overwrite_safety(local, plan.update)?,
+        .FastForward(plan) => muster.git.overwrite_safety(local, plan)?,
+        .Reset(plan) => muster.git.overwrite_safety(local, plan.update)?,
         .Skip(reason) => return complete(repo, .Skipped(reason)),
         .Block(reason) => return complete(repo, .Blocked(reason.clone())),
         .Clone => return complete(repo, .Blocked(.StalePlan)),
@@ -51,7 +51,7 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
     match check_safety(move action, move safety) {
         .FastForward(plan) => {
             let .Behind(count) = relation else { return complete(repo, .Blocked(.StalePlan)) }
-            let result = reposync.git.fast_forward(local, plan)?
+            let result = muster.git.fast_forward(local, plan)?
             complete(repo, applied(move result, .FastForwarded(count)))
         },
         .Reset(plan) => .PendingReset { repo: local, plan },
@@ -70,7 +70,7 @@ pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> J
 }
 
 priv struct Pending {
-    repo: reposync.git.LocalClone,
+    repo: muster.git.LocalClone,
     plan: ResetPlan,
 }
 
@@ -223,7 +223,7 @@ priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
     write_reset_list(list)?
     let resets = std.mem.replace(mut batch.resets, [])
     for pending in move resets {
-        let outcome = match (try reposync.git.reset(pending.repo, pending.plan)) {
+        let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
             .Ok(result) => applied(move result, .Reset),
             .Err(err) => Outcome.Failed(err),
         }
@@ -238,7 +238,7 @@ pub fn sync(options: Options) -> Report
     fails { RunError } {
     let start = std.sys.Clock.now()
     let inventory = discover(options.target)?
-    reposync.git.prepare_root(options.directory, inventory.repositories)?
+    muster.git.prepare_root(options.directory, inventory.repositories)?
     let total = inventory.repositories.len()
     let owner = if total > 0 { inventory.repositories[0].id.owner().to_owned() } else {
         match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }

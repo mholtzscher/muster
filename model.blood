@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 pub type JobCount = u64 where self > 0
 pub type CommitCount = u64 where self > 0
@@ -21,7 +21,7 @@ pub struct Options {
 }
 
 pub struct Repository {
-    pub id: reposync.identity.RepoId,
+    pub id: muster.identity.RepoId,
     pub default_branch: Option<str>,
     pub archived: bool,
 }
@@ -34,7 +34,7 @@ pub struct Discovery {
 pub enum LocalState {
     Missing,
     Conflict(ConflictReason),
-    MatchingClone(reposync.git.LocalClone),
+    MatchingClone(muster.git.LocalClone),
 }
 
 @derive(Copy)
@@ -63,8 +63,8 @@ pub enum Tracking { None, Other(str), Expected }
 pub enum TrackedChanges { Clean, Modified }
 
 pub struct Comparison {
-    pub local: reposync.git.CommitId,
-    pub remote: reposync.git.CommitId,
+    pub local: muster.git.CommitId,
+    pub remote: muster.git.CommitId,
     pub relation: Relation,
 }
 
@@ -84,7 +84,7 @@ pub enum OverwriteSafety {
 
 pub enum InspectionDecision {
     Clone,
-    InspectCheckout(reposync.git.LocalClone),
+    InspectCheckout(muster.git.LocalClone),
     Skip(SkipReason),
     Block(BlockReason),
 }
@@ -97,8 +97,8 @@ pub enum CheckoutDecision {
 
 pub struct UpdatePlan {
     pub branch: str,
-    pub current_commit: reposync.git.CommitId,
-    pub target_commit: reposync.git.CommitId,
+    pub current_commit: muster.git.CommitId,
+    pub target_commit: muster.git.CommitId,
 }
 
 pub struct ResetPlan {
@@ -178,7 +178,7 @@ pub enum RepoError {
 
 pub enum JobResult {
     Complete(RepoResult),
-    PendingReset { repo: reposync.git.LocalClone, plan: ResetPlan },
+    PendingReset { repo: muster.git.LocalClone, plan: ResetPlan },
 }
 
 pub enum Outcome {
@@ -191,7 +191,7 @@ pub enum Outcome {
 }
 
 pub struct RepoResult {
-    pub id: reposync.identity.RepoId,
+    pub id: muster.identity.RepoId,
     pub outcome: Outcome,
 }
 

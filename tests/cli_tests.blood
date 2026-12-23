@@ -11,7 +11,7 @@ priv fn run(home: str, program: str, args: Vec<str>, extra: str, code: u8) -> st
         "SLEEP=${tool("sleep")}", "TERM=xterm-256color", "LC_ALL=C", "SHELL=/bin/sh",
         "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0"]
     if !extra.is_empty() { env.push(extra.clone()) }
-    env.push("REPOSYNC_BIN=${binary()}")
+    env.push("MUSTER_BIN=${binary()}")
     let cmd = std.sys.command(program)
     cmd.args = args.clone()
     cmd.cwd = "$home/work"
@@ -37,7 +37,7 @@ priv fn run(home: str, program: str, args: Vec<str>, extra: str, code: u8) -> st
 }
 
 priv fn binary() -> str needs { std.sys.Env } {
-    std.sys.Env.var("REPOSYNC_BIN") ?? ""
+    std.sys.Env.var("MUSTER_BIN") ?? ""
 }
 
 priv fn invoke(home: str, args: Vec<str>, extra: str, code: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
@@ -106,6 +106,7 @@ test "help without tools" {
             let args: Vec<str> = if sub.is_empty() { ["--help"] } else { [sub.clone(), "--help"] }
             let text = words(std.text.lower(invoke(home, args, "", 0)?))
             assert text.split("usage:").len() == 2
+            assert text.contains("usage: muster ")
             if !sub.is_empty() {
                 assert text.contains("--force-update")
                 assert text.contains("local commit")
@@ -320,7 +321,7 @@ test "terminal progress and color" {
             let args: Vec<str> = if darwin {
                 ["-q", "/dev/null", binary(), "org", "team", "--dir", "$color"]
             } else {
-                ["-qec", "exec \"$$REPOSYNC_BIN\" org team --dir $color", "/dev/null"]
+                ["-qec", "exec \"$$MUSTER_BIN\" org team --dir $color", "/dev/null"]
             }
             let extra = if color { "" } else { "NO_COLOR=1" }
             let out = run(home, tool("script"), args, extra, 0)?
@@ -359,7 +360,7 @@ test "terminal progress and color" {
 
 priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let command = "${tool("stty")} cols $cols && exec \"$$REPOSYNC_BIN\" org team --jobs $jobs"
+    let command = "${tool("stty")} cols $cols && exec \"$$MUSTER_BIN\" org team --jobs $jobs"
     let args: Vec<str> = if run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin" {
         ["-q", "/dev/null", "/bin/sh", "-c", command.clone()]
     } else {

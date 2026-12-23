@@ -95,7 +95,7 @@ priv fn setup(home: str) -> Fixture
     let root = "$home/checkout root"
     let f = Fixture {
         home: home.clone(), root: root.clone(), owner: "$root/Acme", seed: "$home/seed",
-        real: tool("git"), binary: std.sys.Env.var("REPOSYNC_BIN") ?? "/missing/reposync", rows: [],
+        real: tool("git"), binary: std.sys.Env.var("MUSTER_BIN") ?? "/missing/muster", rows: [],
     }
     for name in ["mkdir", "ls", "grep", "mv", "cp", "cat", "mkfifo"] {
         run(f.command(home, tool("ln"), ["-s", tool(name), name.clone()]))?
@@ -285,7 +285,7 @@ priv fn write(path: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError
 
 test "clone default remote" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.git(f.home, ["config", "--global", "clone.defaultRemoteName", "upstream"])?
@@ -302,7 +302,7 @@ test "clone default remote" {
 
 test "grafts" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.forged("grafts")?
@@ -311,7 +311,7 @@ test "grafts" {
 
 test "replace refs" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.forged("replace")?
@@ -320,7 +320,7 @@ test "replace refs" {
 
 test "git destination" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.add("good")?
@@ -332,7 +332,7 @@ test "git destination" {
 
 test "closed stderr" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let paths = f.pending()?
@@ -345,7 +345,7 @@ test "closed stderr" {
 
 test "replaced checkout" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let paths = f.pending()?
@@ -362,7 +362,7 @@ test "replaced checkout" {
 
 test "reset order" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let paths = f.pending()?
@@ -381,7 +381,7 @@ test "reset order" {
 
 test "mixed results" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.add("private", Options { missing: true, private: true })?
@@ -402,7 +402,7 @@ test "mixed results" {
 
 test "incomplete inventory" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.add("good")?
@@ -432,7 +432,7 @@ test "incomplete inventory" {
 
 test "discovery" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         f.sync()?
@@ -464,7 +464,7 @@ test "discovery" {
 
 test "interrupted clone and replaced destination" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let done = f.add("done")?
@@ -481,7 +481,7 @@ test "interrupted clone and replaced destination" {
         assert std.sys.Fs.lstat(new)?.inode == partial
         assert read("$new/partial")? == "unfinished"
         f.os("mv", [new.clone(), "incomplete"])?
-        let orphan = "${f.owner}/.reposync-abandoned"
+        let orphan = "${f.owner}/.muster-abandoned"
         std.sys.Fs.make_dir_all(orphan)?
         write("$orphan/keep", "mine")?
         f.sync()?
@@ -505,7 +505,7 @@ test "interrupted clone and replaced destination" {
 
 test "identity" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let names = ["host", "owner", "absent", "multi", "valid"]
@@ -540,7 +540,7 @@ test "identity" {
 
 test "archive and fetch scope" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let live = f.add("live")?
@@ -573,7 +573,7 @@ test "archive and fetch scope" {
 
 test "checkout guards" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let current = f.add("current")?
@@ -627,7 +627,7 @@ test "checkout guards" {
 
 test "history and failed fetch" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let ahead = f.add("ahead")?
@@ -662,7 +662,7 @@ test "history and failed fetch" {
 
 test "force batch and stale plan" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         let names = ["alpha", "beta", "gamma", "healthy", "modified"]
@@ -698,7 +698,7 @@ test "force batch and stale plan" {
 
 test "collisions" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
         for suffix in ["0", "1"] {
