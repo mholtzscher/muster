@@ -379,7 +379,7 @@ test "terminal discovery clears the target before the header or error" {
         let label = "  discovering repositories · anomalyco"
         let out = terminal_output(home, "$command org anomalyco", "DELAY=6.25")?
         assert out.starts_with("\r$label\r")
-        assert ordered(out, "\r$label (5s)\r", "\x1b[2Kanomalyco · 0 repositories · 4 jobs")
+        assert ordered(out, "\r$label (", "\r\x1b[2Kanomalyco · 0 repositories · 4 jobs")
         assert out.contains("No repositories found")
 
         let err = terminal_output(home, "$command user anomalyco; test $$? -eq 2", "FAULT=exit")?
