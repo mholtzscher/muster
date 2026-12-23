@@ -92,6 +92,20 @@ priv fn entries(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoEr
     names
 }
 
+test "version without tools" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        std.sys.Fs.make_dir_all("$home/work")?
+        let manifest = std.sys.Fs.read_text("../package.blood")?
+        let version = manifest.split("version: \"")[1].split("\"")[0].clone()
+        for flag in ["--version", "-V"] {
+            std.r#test.assert_eq(flag, invoke(home, [flag.clone()], "", 0)?, "$version\n")
+        }
+    }
+}
+
 test "help without tools" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
