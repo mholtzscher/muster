@@ -8,6 +8,7 @@ case " $* " in
   *" clone "*) ;;
   *) exec "$REAL_GIT" "$@" ;;
 esac
+[ -z "${CLONE_DELAY:-}" ] || "$SLEEP" "$CLONE_DELAY"
 [ -n "${LIMIT:-}" ] || exec "$REAL_GIT" "$@"
 for arg do
     case "$arg" in

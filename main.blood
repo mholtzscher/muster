@@ -1,7 +1,7 @@
 namespace reposync
 
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-    std.sys.Clock, std.tasks.Tasks } fails { RunError } {
+    std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let args = std.os.args_bytes()
     let options = parse(args) catch {
         cli.Usage { message, code, .. } => {
