@@ -76,10 +76,51 @@ pub enum Relation {
     Diverged { ahead: CommitCount, behind: CommitCount },
 }
 
+@derive(Copy)
+pub enum CheckoutSetting { SparseCheckout, IgnoreCase }
+
+pub fn CheckoutSetting.key(setting: CheckoutSetting) -> str {
+    match setting {
+        .SparseCheckout => "core.sparseCheckout",
+        .IgnoreCase => "core.ignoreCase",
+    }
+}
+
+pub enum SafetyReason {
+    IdentityChanged,
+    GitDirFailed,
+    UnsupportedLayout,
+    ListGitDirFailed,
+    Merge,
+    MergeMessage,
+    CherryPick,
+    Revert,
+    Rebase,
+    RebaseApply,
+    Bisect,
+    Sequencer,
+    IndexLock,
+    HeadLock,
+    SettingEnabled(CheckoutSetting),
+    ConfigFailed(CheckoutSetting),
+    IndexFailed,
+    InvalidIndexEncoding,
+    UnsupportedIndex,
+    Submodule(str),
+    TreeFailed,
+    InvalidTreeEncoding,
+    MalformedTree,
+    UnsupportedTree(str),
+    ListingFailed,
+    ListingWarning,
+    InvalidListing,
+    ReadTreeFailed,
+}
+
 pub enum OverwriteSafety {
     Safe,
     Collision(Vec<str>),
-    Indeterminate,
+    Indeterminate(SafetyReason),
 }
 
 pub enum InspectionDecision {
@@ -133,7 +174,7 @@ pub enum BlockReason {
     Ahead(CommitCount),
     Diverged { ahead: CommitCount, behind: CommitCount },
     FileCollision(Vec<str>),
-    IndeterminateSafety,
+    IndeterminateSafety(SafetyReason),
     StalePlan,
 }
 

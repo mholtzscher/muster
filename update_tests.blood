@@ -65,10 +65,10 @@ test "update refuses hidden changes, pending operations and stale tracking refs"
         let repo = update_fixture(tmp.path())?
         let plan = update_fixture_plan(repo.path)?
         update_git(repo.path, ["update-index", "--assume-unchanged", ".gitignore"])?
-        assert overwrite_safety(repo, plan)? is .Indeterminate
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.UnsupportedIndex)
         update_git(repo.path, ["update-index", "--no-assume-unchanged", ".gitignore"])?
         std.sys.Fs.make_dir_all(tmp.join(".git/sequencer")?)?
-        assert overwrite_safety(repo, plan)? is .Indeterminate
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.Sequencer)
         std.sys.Fs.rename(tmp.join(".git/sequencer")?, tmp.join("finished")?)?
         update_git(repo.path, ["update-ref", "refs/remotes/origin/main", "HEAD"])?
         assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
@@ -194,5 +194,92 @@ test "same origin and commits cannot authorize replacement root or metadata" {
         assert fast_forward(repo, replacement_plan)? is .Blocked(.StalePlan)
         assert !update_transaction(repo, replacement_plan, .None)?
         assert !std.sys.Fs.exists("$path/leaf")?
+    }
+}
+
+test "update reports the first blocker before probing the target" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        plan.target_commit = CommitId { value: "missing-target" }
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.TreeFailed)
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.SettingEnabled(.IgnoreCase))
+        std.sys.write_text(tmp.join(".git/index.lock")?, "")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.IndexLock)
+        std.sys.Fs.rename(tmp.join(".git/index.lock")?, tmp.join(".git/MERGE_HEAD")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.Merge)
+    }
+}
+
+test "update distinguishes malformed trees and submodules" {
+    assert update_collisions("bad", "") is .Indeterminate(.MalformedTree)
+    assert update_collisions("160000 commit abc\tlib\nname\0", "") is .Indeterminate(.Submodule("lib\nname"))
+    assert update_collisions("other\tfile\0", "") is .Indeterminate(.UnsupportedTree("file"))
+}
+
+test "specific operation markers take priority over sequencer and MERGE_MSG" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        std.sys.write_text(tmp.join(".git/MERGE_MSG")?, "private message")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.MergeMessage)
+        std.sys.Fs.make_dir_all(tmp.join(".git/sequencer")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.Sequencer)
+        std.sys.write_text(tmp.join(".git/CHERRY_PICK_HEAD")?, plan.current_commit.value)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CherryPick)
+        std.sys.Fs.rename(tmp.join(".git/CHERRY_PICK_HEAD")?, tmp.join(".git/REVERT_HEAD")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.Revert)
+        std.sys.Fs.rename(tmp.join(".git/REVERT_HEAD")?, tmp.join(".git/MERGE_HEAD")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.Merge)
+    }
+}
+
+test "config checks distinguish enabled settings from invalid values" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.sparseCheckout", "true"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.SettingEnabled(.SparseCheckout))
+        update_git(repo.path, ["config", "core.sparseCheckout", "false"])?
+        update_git(repo.path, ["config", "core.ignoreCase", "private-invalid-value"])?
+        let result = try overwrite_safety(repo, plan)
+        assert result is .Err(.InspectFailed(muster.Diagnostic { failure: .Terminated(_), .. }))
+    }
+}
+
+test "overwrite safety distinguishes non-UTF-8 index and target paths" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        // Git decodes the quoted octal escape into a raw filename byte.
+        let patch = "diff --git \"a/bad\\377\" \"b/bad\\377\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/bad\\377\"\n@@ -0,0 +1 @@\n+content\n"
+        std.sys.write_text(tmp.join(".git/path.patch")?, patch)?
+        update_git(repo.path, ["apply", "--cached", ".git/path.patch"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.InvalidIndexEncoding)
+        let tree = update_git(repo.path, ["write-tree"])?
+        plan.target_commit = CommitId { value: update_git(repo.path, ["commit-tree", tree, "-m", "target"])? }
+        update_git(repo.path, ["read-tree", "HEAD"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.InvalidTreeEncoding)
+    }
+}
+
+test "overwrite safety rejects invalid sparse checkout config" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.sparseCheckout", "private-invalid-value"])?
+        let result = try overwrite_safety(repo, plan)
+        assert result is .Err(.InspectFailed(muster.Diagnostic { failure: .Terminated(_), .. }))
     }
 }

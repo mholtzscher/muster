@@ -97,3 +97,29 @@ test "branch displays remain bounded and diagnostics keep stricter redaction" {
     assert visible("user@host") == "[redacted]"
     assert visible("TOKEN=secret") == "[redacted]"
 }
+
+test "blocked updates explain safety checks and escape submodule paths" {
+    let result = sample_result(.Blocked(.IndeterminateSafety(.Merge)))?
+    assert (render_result(result, false, false) ?? "") == "  blocked   docs  merge in progress; run git status"
+    assert safety_text(.MergeMessage) == "MERGE_MSG exists; run git status"
+    assert safety_text(.SettingEnabled(.SparseCheckout)) == "core.sparseCheckout is enabled; sparse checkouts are unsupported"
+    assert safety_text(.IndexLock) == "index.lock exists; check for running Git operations"
+    assert safety_text(.SettingEnabled(.IgnoreCase)) == "core.ignoreCase is enabled; case-insensitive checkouts are unsupported"
+    assert safety_text(.ListingFailed) == "git ls-files --others failed; check worktree permissions"
+    assert safety_text(.Submodule("lib\nname")) == "submodule at lib\\nname; unsupported"
+    assert safety_text(.Submodule("https://secret@host")) == "submodule at [redacted]; unsupported"
+}
+
+test "non-UTF-8 paths identify the successful probe without printing filenames" {
+    let index = sample_result(.Blocked(.IndeterminateSafety(.InvalidIndexEncoding)))?
+    let tree = sample_result(.Blocked(.IndeterminateSafety(.InvalidTreeEncoding)))?
+    assert (render_result(index, false, false) ?? "") == "  blocked   docs  git ls-files --stage returned a non-UTF-8 path"
+    assert (render_result(tree, false, false) ?? "") == "  blocked   docs  git ls-tree returned a non-UTF-8 path"
+}
+
+test "config probe failures identify only the setting to inspect" {
+    let sparse = sample_result(.Blocked(.IndeterminateSafety(.ConfigFailed(.SparseCheckout))))?
+    let ignore = sample_result(.Blocked(.IndeterminateSafety(.ConfigFailed(.IgnoreCase))))?
+    assert (render_result(sparse, false, false) ?? "") == "  blocked   docs  git config failed; check the value with git config --get core.sparseCheckout"
+    assert (render_result(ignore, false, false) ?? "") == "  blocked   docs  git config failed; check the value with git config --get core.ignoreCase"
+}

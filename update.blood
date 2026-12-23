@@ -1,27 +1,59 @@
 namespace muster.git
 
-priv fn update_layout(repo: LocalClone, prepared: bool) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError } {
-    if muster.checked_text(.Git, ["rev-parse", "--git-dir"], repo.path)? != ".git\n" { return false }
-    for entry in std.sys.Fs.list(std.path.join(repo.path, ".git"))? {
-        match entry.name {
-            "MERGE_HEAD" | "MERGE_MSG" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" |
-            "REBASE_HEAD" | "BISECT_START" | "BISECT_LOG" | "sequencer" |
-            "rebase-apply" | "rebase-merge" | "index.lock" => return false,
-            "HEAD.lock" if !prepared => return false,
-            _ => (),
-        }
+priv enum ProbeError { Spawn, Blocked(muster.SafetyReason) }
+
+priv fn probe_error(d: muster.Diagnostic, move reason: muster.SafetyReason) -> ProbeError {
+    if d.failure is .Spawn { return .Spawn }
+    if d.failure is .InvalidOutput {
+        if reason is .IndexFailed { return .Blocked(.InvalidIndexEncoding) }
+        if reason is .TreeFailed { return .Blocked(.InvalidTreeEncoding) }
     }
-    for key in ["core.sparseCheckout", "core.ignoreCase"] {
-        if muster.checked_text(.Git, ["config", "--bool", "--default=false", "--get", key.clone()], repo.path)? != "false\n" {
-            return false
-        }
+    .Blocked(reason)
+}
+
+priv fn probe_text(repo: LocalClone, args: Vec<str>, move reason: muster.SafetyReason) -> str
+    needs { std.sys.Process } fails { ProbeError } {
+    muster.checked_text(.Git, args, repo.path) catch { d => fail probe_error(d, move reason) }
+}
+
+priv fn require_disabled(repo: LocalClone, setting: muster.CheckoutSetting) -> ()
+    needs { std.sys.Process } fails { ProbeError } {
+    let args: Vec<str> = ["config", "--bool", "--default=false", "--get", setting.key()]
+    if probe_text(repo, args, .ConfigFailed(setting))? != "false\n" { fail .Blocked(.SettingEnabled(setting)) }
+}
+
+priv fn update_layout(repo: LocalClone, prepared: bool) -> ()
+    needs { std.sys.Fs, std.sys.Process } fails { ProbeError } {
+    if probe_text(repo, ["rev-parse", "--git-dir"], .GitDirFailed)? != ".git\n" { fail .Blocked(.UnsupportedLayout) }
+    let entries = std.sys.Fs.list(std.path.join(repo.path, ".git")) catch {
+        std.sys.IoError { .. } => fail .Blocked(.ListGitDirFailed),
     }
-    let index = muster.checked_text(.Git, ["ls-files", "-v", "--stage", "-z"], repo.path)?
+    let names: Set<str> = Set.new()
+    for entry in entries {
+        let _ = names.insert(entry.name.clone())
+    }
+    // MERGE_MSG and sequencer can accompany several different operations.
+    if names.contains("CHERRY_PICK_HEAD") { fail .Blocked(.CherryPick) }
+    if names.contains("REVERT_HEAD") { fail .Blocked(.Revert) }
+    if names.contains("MERGE_HEAD") { fail .Blocked(.Merge) }
+    if names.contains("REBASE_HEAD") || names.contains("rebase-merge") { fail .Blocked(.Rebase) }
+    if names.contains("rebase-apply") { fail .Blocked(.RebaseApply) }
+    if names.contains("BISECT_START") || names.contains("BISECT_LOG") { fail .Blocked(.Bisect) }
+    if names.contains("sequencer") { fail .Blocked(.Sequencer) }
+    if names.contains("MERGE_MSG") { fail .Blocked(.MergeMessage) }
+    if names.contains("index.lock") { fail .Blocked(.IndexLock) }
+    if !prepared && names.contains("HEAD.lock") { fail .Blocked(.HeadLock) }
+    require_disabled(repo, .SparseCheckout)?
+    require_disabled(repo, .IgnoreCase)?
+    let index = probe_text(repo, ["ls-files", "-v", "--stage", "-z"], .IndexFailed)?
     for record in index.split("\0") {
-        if !record.is_empty() && (!record.starts_with("H ") || record.starts_with("H 160000 ")) { return false }
+        if record.is_empty() { continue }
+        if !record.starts_with("H ") { fail .Blocked(.UnsupportedIndex) }
+        if record.starts_with("H 160000 ") {
+            let tab = record.find("\t") catch { NotFound { .. } => fail .Blocked(.UnsupportedIndex) }
+            fail .Blocked(.Submodule(record[tab + 1..record.len()].clone()))
+        }
     }
-    true
 }
 
 // Tree entries catch a local file blocking a directory. Check ancestors
@@ -31,14 +63,15 @@ priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
     let directories: Set<str> = Set.new()
     for record in tree.split("\0") {
         if record.is_empty() { continue }
-        let tab = record.find("\t") catch { NotFound { .. } => return .Indeterminate }
+        let tab = record.find("\t") catch { NotFound { .. } => return .Indeterminate(.MalformedTree) }
         let name = record[tab + 1..record.len()].clone()
         if record.starts_with("040000 tree ") {
             let _ = directories.insert(move name)
         } else if record.starts_with("100644 blob ") || record.starts_with("100755 blob ") || record.starts_with("120000 blob ") {
             let _ = leaves.insert(move name)
         } else {
-            return .Indeterminate
+            if record.starts_with("160000 commit ") { return .Indeterminate(.Submodule(name)) }
+            return .Indeterminate(.UnsupportedTree(name))
         }
     }
     let collisions: Vec<str> = []
@@ -58,33 +91,36 @@ priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
 }
 
 priv fn update_probe(repo: LocalClone, plan: muster.UpdatePlan, prepared: bool) -> muster.OverwriteSafety
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError } {
-    if !update_layout(repo, prepared)? { return .Indeterminate }
+    needs { std.sys.Fs, std.sys.Process } fails { ProbeError } {
+    update_layout(repo, prepared)?
     let target = plan.target_commit.value
-    let tree = muster.checked_text(.Git, ["ls-tree", "-rtz", target.clone()], repo.path)?
+    let tree = probe_text(repo, ["ls-tree", "-rtz", target.clone()], .TreeFailed)?
     // No --exclude-standard: even a successful read-tree dry run can
     // overlook ignored files, including descendants of ignored directories.
-    let listing = muster.capture(.Git, ["ls-files", "--others", "-z"], repo.path)?
+    let listing = muster.capture(.Git, ["ls-files", "--others", "-z"], repo.path) catch {
+        d => fail probe_error(d, .ListingFailed),
+    }
     // Unreadable directories can be skipped with only a warning.
-    if !(listing.status is .Code { code: 0 }) || !listing.stderr.is_empty() { return .Indeterminate }
-    let others = std.text.from_utf8(listing.stdout) catch { std.Malformed { .. } => return .Indeterminate }
+    if !(listing.status is .Code { code: 0 }) { return .Indeterminate(.ListingFailed) }
+    if !listing.stderr.is_empty() { return .Indeterminate(.ListingWarning) }
+    let others = std.text.from_utf8(listing.stdout) catch { std.Malformed { .. } => return .Indeterminate(.InvalidListing) }
     let safety = update_collisions(tree, others)
     if safety is .Safe {
-        let _ = muster.checked_text(.Git, ["read-tree", "-n", "-m", "-u", plan.current_commit.value.clone(), target.clone()], repo.path)?
+        let _ = probe_text(repo, ["read-tree", "-n", "-m", "-u", plan.current_commit.value.clone(), target.clone()], .ReadTreeFailed)?
     }
     safety
 }
 
 pub fn overwrite_safety(repo: LocalClone, update: muster.UpdatePlan) -> muster.OverwriteSafety
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
-    if !update_identity(repo)? { return .Indeterminate }
+    if !update_identity(repo)? { return .Indeterminate(.IdentityChanged) }
     let result = try {
         update_probe(repo, update, false)?
     } catch {
-        muster.Diagnostic { failure: .Spawn, .. } => fail .InspectFailed(muster.Diagnostic {
+        ProbeError.Spawn => fail .InspectFailed(muster.Diagnostic {
             tool: .Git, failure: .Spawn, detail: "Cannot start Git for overwrite checks",
         }),
-        muster.Diagnostic { .. } | std.sys.IoError { .. } => .Indeterminate,
+        ProbeError.Blocked(reason) => .Indeterminate(reason),
     }
     result
 }
@@ -163,7 +199,7 @@ priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster
     // Both refs are now locked. Reinspect the checkout in case the path,
     // symbolic HEAD, index or working files changed while waiting for Git.
     if !(update_matches(repo, plan, discard) ?? false) || !update_refs_match(repo, plan) { return false }
-    let safety = update_probe(repo, plan, true) ?? .Indeterminate
+    let safety = update_probe(repo, plan, true) catch { ProbeError.Spawn | ProbeError.Blocked(_) => return false }
     if !(safety is .Safe) || !(update_identity(repo) ?? false) { return false }
     if (child.try_wait() ?? .Some(.Unknown)).is_some() { return false }
     update_write(repo, plan)?

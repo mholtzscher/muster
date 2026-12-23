@@ -103,6 +103,40 @@ priv fn commit_text(n: CommitCount, qualifier: str = "") -> str {
     "$count $qualifier $noun"
 }
 
+priv fn safety_text(reason: SafetyReason) -> str {
+    match reason {
+        .IdentityChanged => "repository identity changed; rerun to recheck",
+        .GitDirFailed => "git rev-parse --git-dir failed; run git status",
+        .UnsupportedLayout => "nonstandard Git directory; unsupported",
+        .ListGitDirFailed => "cannot list .git directory; check permissions",
+        .Merge => "merge in progress; run git status",
+        .MergeMessage => "MERGE_MSG exists; run git status",
+        .CherryPick => "cherry-pick in progress; run git status",
+        .Revert => "revert in progress; run git status",
+        .Rebase => "rebase in progress; run git status",
+        .RebaseApply => "rebase or git am in progress; run git status",
+        .Bisect => "bisect in progress; run git bisect log",
+        .Sequencer => "Git sequence in progress; run git status",
+        .IndexLock => "index.lock exists; check for running Git operations",
+        .HeadLock => "HEAD.lock exists; check for running Git operations",
+        .SettingEnabled(.SparseCheckout) => "core.sparseCheckout is enabled; sparse checkouts are unsupported",
+        .SettingEnabled(.IgnoreCase) => "core.ignoreCase is enabled; case-insensitive checkouts are unsupported",
+        .ConfigFailed(setting) => "git config failed; check the value with git config --get ${setting.key()}",
+        .InvalidIndexEncoding => "git ls-files --stage returned a non-UTF-8 path",
+        .IndexFailed => "git ls-files --stage failed; run git status",
+        .UnsupportedIndex => "unsupported index entry; run git ls-files -v --stage",
+        .Submodule(path) => "submodule at ${visible(path)}; unsupported",
+        .TreeFailed => "git ls-tree failed; check that the target commit is available",
+        .InvalidTreeEncoding => "git ls-tree returned a non-UTF-8 path",
+        .MalformedTree => "malformed git ls-tree output",
+        .UnsupportedTree(path) => "unsupported tree entry at ${visible(path)}",
+        .ListingFailed => "git ls-files --others failed; check worktree permissions",
+        .ListingWarning => "git ls-files --others reported warnings; check permissions",
+        .InvalidListing => "git ls-files --others returned invalid UTF-8",
+        .ReadTreeFailed => "git read-tree dry run failed; run git status",
+    }
+}
+
 priv fn blocked_text(reason: BlockReason) -> str {
     match reason {
         .Conflict(why) => match why {
@@ -120,7 +154,7 @@ priv fn blocked_text(reason: BlockReason) -> str {
         .Ahead(n) => commit_text(n, "local"),
         .Diverged { ahead, behind } => "${commit_text(ahead, "local")}, ${commit_text(behind, "remote")}",
         .FileCollision(paths) => "would overwrite ${visible(paths[0])}",
-        .IndeterminateSafety => "cannot verify file safety",
+        .IndeterminateSafety(why) => safety_text(why),
         .StalePlan => "stale plan; rerun to recheck",
     }
 }

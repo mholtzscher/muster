@@ -41,7 +41,7 @@ test "edits block updates but not current branches" {
     assert muster.decide_update(.Sync, "main", observed(.Behind(1)), .Modified) is .Block(.DirtyWorkingTree)
     let action = muster.decide_update(.ForceUpdate, "main", observed(.Behind(1)), .Clean)
     assert action is .FastForward(_)
-    assert muster.check_safety(move action, .Indeterminate) is .Block(.IndeterminateSafety)
+    assert muster.check_safety(move action, .Indeterminate(.Merge)) is .Block(.IndeterminateSafety(.Merge))
 }
 
 test "only force discards local commits and only after checking collisions" {
