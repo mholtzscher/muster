@@ -160,63 +160,6 @@ priv fn render_result(result: RepoResult, verbose: bool, color: bool) -> Option<
     .Some(line)
 }
 
-priv struct ActiveRepo {
-    index: u64,
-    start_ns: u64,
-    name: str,
-}
-
-priv fn age_label(start_ns: u64, now_ns: u64) -> str {
-    if now_ns <= start_ns { return "" }
-    let seconds = (now_ns - start_ns) / 1_000_000_000
-    if seconds < 5 { return "" }
-    " (${seconds}s)"
-}
-
-priv fn more_label(count: u64) -> str {
-    if count == 0 { return "" }
-    " +$count more"
-}
-
-priv fn render_progress(checked: u64, total: u64, active: Vec<ActiveRepo>, now_ns: u64, columns: u64) -> str {
-    let width = if columns == 0 { 79 } else { columns - 1 }
-    let count = active.len()
-    let ratio = "$checked/$total"
-    let base = "  $ratio checked · $count active"
-    let used = std.text.str_width(base)
-    if used > width {
-        if ratio.len() <= width { return ratio }
-        return ""
-    }
-    let line = base.clone()
-    let best_end = base.len()
-    let best_suffix = ""
-    let omitted = more_label(count)
-    if used + omitted.len() <= width { best_suffix = move omitted }
-    // Validated repository names are ASCII; separators use display columns.
-    for i in 0..count {
-        let repo = active[i]
-        let age = age_label(repo.start_ns, now_ns)
-        let suffix = more_label(count - i - 1)
-        let separator = if i == 0 { " · " } else { ", " }
-        used += std.text.str_width(separator) + age.len()
-        if i == 0 && used + repo.name.len() + suffix.len() > width &&
-            used + suffix.len() + 2 <= width {
-            let end = width - used - suffix.len() - 1
-            best_suffix = " · ${repo.name[0..end]}…$age$suffix"
-        }
-        if used + repo.name.len() > width { break }
-        line.push("$separator${repo.name}$age")
-        used += repo.name.len()
-        // A final short name can fit even when the preceding suffix did not.
-        if used + suffix.len() <= width {
-            best_end = line.len()
-            best_suffix = move suffix
-        }
-    }
-    "${line[0..best_end]}$best_suffix"
-}
-
 pub fn render_reset(repo: muster.identity.RepoId, plan: ResetPlan) -> str {
     let old = plan.update.current_commit.value()
     let target = plan.update.target_commit.value()

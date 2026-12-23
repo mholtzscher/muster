@@ -46,20 +46,6 @@ test "coordinator stops and joins outstanding jobs after output failure" {
     }
 }
 
-test "only a measured shrink that wraps the progress line clears its suffix" {
-    provide { std.sys.Stdio.Capture } {
-        let line = "  0/19 checked · 1 active · repo-0"
-        let width = std.text.str_width(line)
-        assert width > 32 && width < 44
-        clear_progress(line, 44, 32)?
-        clear_progress(line, 44, width)?
-        clear_progress(line, 44, 44)?
-        clear_progress(line, 44, 0)?
-        clear_progress(line, 0, 32)?
-        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[J\x1b[2K\x1b[2K\x1b[2K\x1b[2K"
-    }
-}
-
 test "progress reflects starts before the first completion" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
@@ -94,16 +80,6 @@ test "a partially written reset list is fatal" {
     }
 }
 
-priv layer FixedTerminal: std.sys.Tty {
-    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
-        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
-    }
-    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.EPIPE, "<tty>")
-    }
-    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
-}
-
 test "progress orders late start events by time and removes the finished index" {
     provide { std.sys.Host } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
@@ -134,6 +110,15 @@ test "failed live progress write joins outstanding workers" {
             let result = try first_pass(mut batch, inventory, archived_options(4), true, false)
             assert result is .Err(.OutputFailed(_))
             assert batch.results.is_empty()
+        }
+    }
+}
+
+test "discovery reports output failure when the initial progress write fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
+            let result = try discover_with_progress(.User("owner"), "owner")
+            assert result is .Err(.OutputFailed(_))
         }
     }
 }

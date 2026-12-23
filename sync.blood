@@ -112,39 +112,32 @@ priv enum WorkerEvent {
     Finished { index: u64, job: JobResult },
 }
 
-priv fn terminal_columns() -> u64 needs { std.sys.Tty } {
-    let fd = std.os.from_raw(1)
-    let size = try std.sys.Tty.winsize(fd)
-    let _ = std.os.into_raw(move fd)
-    if size is .Ok(window) { return window.cols.to_u64() }
-    0
+priv struct ActiveRepo {
+    index: u64,
+    start_ns: u64,
+    name: str,
 }
 
-priv fn clear_progress(line: str, before: u64, after: u64) needs { std.sys.Stdio } fails { RunError } {
-    if after > 0 && after < before && std.text.str_width(line) > after {
-        stdout("\x1b[J")?
-    } else {
-        stdout("\x1b[2K")?
-    }
-}
-
-priv fn next_event(channel: std.sync.Channel<WorkerEvent>, checked: u64, total: u64, active: Vec<ActiveRepo>)
-    -> WorkerEvent needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
-    if active.is_empty() {
-        return channel.recv() catch {
-            std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
+priv fn discover_with_progress(target: Target, login: str) -> Discovery
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
+    let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
+    let display = start_progress(phase)?
+    let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
+    let received = scope {
+        let worker = fork {
+            let result = try discover(target)
+            let _ = channel.send(move result)
         }
+        let event = try wait_with_progress(channel, phase, move display)
+        std.tasks.Task.join_ok(move worker)
+        move event
     }
-    loop {
-        let columns = terminal_columns()
-        let line = render_progress(checked, total, active, std.sys.Clock.now(), columns)
-        // Park on the first row before a resize can reflow the line during the wait.
-        stdout("\r$line\r")?
-        let event = channel.recv_timeout(1_000_000_000)
-        clear_progress(line, columns, terminal_columns())?
-        if event is .Err(.Timeout) { continue }
-        let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
-        return move value
+    std.sync.Channel.close(channel)
+    std.sync.Channel.release(move channel)
+    match move received {
+        .Ok(.Ok(inventory)) => move inventory,
+        .Ok(.Err(err)) => fail move err,
+        .Err(err) => fail move err,
     }
 }
 
@@ -152,7 +145,7 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, option
     checked: u64, inventory: Discovery, mut active: Vec<ActiveRepo>, color: bool)
     needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     loop {
-        let item = next_event(channel, checked, inventory.repositories.len(), active)?
+        let item = wait_for_check(channel, checked, inventory.repositories.len(), active)?
         match item {
             .Started { index, start_ns } => {
                 let name = inventory.repositories[index].id.name().to_owned()
@@ -237,18 +230,22 @@ pub fn sync(options: Options) -> Report
         std.sys.Clock, std.sys.Tty, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
-    let inventory = discover(options.target)?
+    let progress = progress_enabled()
+    let login = match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+    let inventory = if show_discovery_progress(progress, login) {
+        discover_with_progress(options.target, login)?
+    } else {
+        discover(options.target)?
+    }
     muster.git.prepare_root(options.directory, inventory.repositories)?
     let total = inventory.repositories.len()
     let owner = if total > 0 { inventory.repositories[0].id.owner().to_owned() } else {
-        match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+        login
     }
     let repos = if total == 1 { "repository" } else { "repositories" }
     let count: u64 = options.jobs
     let jobs = if count == 1 { "job" } else { "jobs" }
     stdout("$owner · $total $repos · $count $jobs\n\n")?
-    let term = std.sys.Env.var("TERM") ?? ""
-    let progress = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !term.is_empty() && term != "dumb"
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, inventory, options, progress, color)?

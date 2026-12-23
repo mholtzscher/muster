@@ -97,38 +97,3 @@ test "branch displays remain bounded and diagnostics keep stricter redaction" {
     assert visible("user@host") == "[redacted]"
     assert visible("TOKEN=secret") == "[redacted]"
 }
-
-test "progress ages each worker independently at whole seconds" {
-    let active: Vec<ActiveRepo> = [
-        ActiveRepo { index: 1, name: "obsidian", start_ns: 0 },
-        ActiveRepo { index: 0, name: "skills", start_ns: 27_000_000_001 },
-    ]
-    assert render_progress(62, 64, active, 32_000_000_000, 80) ==
-        "  62/64 checked · 2 active · obsidian (32s), skills"
-    assert render_progress(62, 64, active, 32_000_000_001, 80) ==
-        "  62/64 checked · 2 active · obsidian (32s), skills (5s)"
-}
-
-test "progress reserves the last cell and counts omitted names" {
-    let active: Vec<ActiveRepo> = [
-        ActiveRepo { index: 0, name: "hearth", start_ns: 0 },
-        ActiveRepo { index: 1, name: "skills", start_ns: 0 },
-        ActiveRepo { index: 2, name: "obsidian", start_ns: 0 },
-        ActiveRepo { index: 3, name: "terraform", start_ns: 0 },
-    ]
-    let full = "  42/64 checked · 4 active · hearth, skills, obsidian, terraform"
-    assert render_progress(42, 64, active, 0, 0) == full
-    assert render_progress(42, 64, active, 0, std.text.str_width(full) + 1) == full
-    let short = "  42/64 checked · 4 active · hearth, skills +2 more"
-    assert render_progress(42, 64, active, 0, std.text.str_width(short) + 1) == short
-    assert render_progress(42, 64, active, 0, 6) == "42/64"
-    for width in 1..90 {
-        assert std.text.str_width(render_progress(42, 64, active, 0, width)) < width
-    }
-}
-
-test "long names retain the age within the available columns" {
-    let active: Vec<ActiveRepo> = [ActiveRepo { index: 0, name: "a-very-long-repository-name", start_ns: 0 }]
-    let expected = "  63/64 checked · 1 active · a-very… (32s)"
-    assert render_progress(63, 64, active, 32_000_000_000, std.text.str_width(expected) + 1) == expected
-}
