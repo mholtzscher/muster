@@ -1,0 +1,47 @@
+[tools]
+"github:anomalyco/blood" = "0.0.19"
+
+[env.BLOOD_CC]
+# Prefer a PATH compiler. NixOS may only expose Clang through nixpkgs.
+default = '''{{ exec(command="
+if command -v clang >/dev/null; then
+    command -v clang
+elif command -v nix >/dev/null; then
+    nix eval --impure --raw --expr '(import <nixpkgs> {}).clang.outPath' && printf /bin/clang
+else
+    echo clang
+fi
+") }}'''
+
+[tasks.build]
+description = "Build ./reposync"
+run = "blood build -o reposync"
+
+[tasks.check]
+description = "Type-check the Blood package"
+run = "blood check"
+
+[tasks.lint]
+description = "Lint the Blood package"
+run = "blood lint"
+
+[tasks.test]
+description = "Run Blood tests"
+run = "blood test"
+
+[tasks.integration]
+description = "Build and run offline CLI and Git tests with Python 3"
+depends = ["build"]
+run = [
+    "python3 tests/cli.py ./reposync",
+    "python3 tests/integration.py ./reposync",
+]
+
+[tasks.verify]
+description = "Test, check, lint, build and run offline integration tests"
+run = [
+    { task = "test" },
+    { task = "check" },
+    { task = "lint" },
+    { task = "integration" },
+]
