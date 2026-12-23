@@ -1,0 +1,35 @@
+namespace reposync
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, Publisher, std.sys.Stdio, std.sys.Env,
+    std.sys.Clock, std.tasks.Tasks } fails { RunError } {
+    let args = std.os.args_bytes()
+    let options = parse(args) catch {
+        cli.Usage { message, code, .. } => {
+            let text = if message.ends_with("\n") { message } else { "$message\n" }
+            if code == 0 {
+                stdout(text)?
+            } else {
+                std.sys.Stdio.write_err_bytes_no_sigpipe(text) catch {
+                    std.sys.IoError { .. } => fail .OutputFailed("could not write usage to stderr"),
+                }
+            }
+            return code
+        },
+        _ => ?,
+    }
+    let report = sync(options)?
+    stdout("${render_summary(report)}\n")?
+    exit_status(report)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+        match (try run()) {
+            .Ok(code) => code,
+            .Err(err) => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("${render_run_error(err)}\n") ?? ()
+                2
+            },
+        }
+    }
+}

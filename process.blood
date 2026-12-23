@@ -1,0 +1,72 @@
+namespace reposync
+
+// Process alone cannot read Env. Use env's argv interface to inherit selectively.
+pub fn child_args(tool: Tool, args: Vec<str>) -> Vec<str> {
+    // Keep user authentication, PATH and isolated global/system Git configuration.
+    let omit: Vec<str> = [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_PREFIX", "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE",
+        "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+        "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+        "GH_PROMPT_DISABLED", "GCM_INTERACTIVE",
+    ]
+    let env: Vec<str> = []
+    for key in omit {
+        env.push("-u")
+        env.push(key.clone())
+    }
+    // Local replacement refs must never change the ancestry used for updates.
+    env.push("GIT_NO_REPLACE_OBJECTS=1")
+    env.push("GIT_TERMINAL_PROMPT=0")
+    env.push("GIT_ASKPASS=/bin/false")
+    env.push("SSH_ASKPASS=/bin/false")
+    env.push("SSH_ASKPASS_REQUIRE=force")
+    env.push("GH_PROMPT_DISABLED=1")
+    env.push("GCM_INTERACTIVE=never")
+    env.push(match tool { .Git => "git", .Gh => "gh" })
+    for arg in args { env.push(arg.clone()) }
+    env
+}
+
+// Arguments, paths and both streams can contain credentials or terminal controls.
+priv fn process_error(tool: Tool, failure: ProcessFailure) -> Diagnostic {
+    Diagnostic { tool, failure, detail: "" }
+}
+
+priv fn complete_output(tool: Tool, output: std.sys.BytesOutput) fails { Diagnostic } {
+    if output.spawn.is_some() { fail process_error(tool, .Spawn) }
+    if output.timed_out { fail process_error(tool, .Timeout) }
+    if output.truncated { fail process_error(tool, .Truncated) }
+}
+
+pub fn capture(tool: Tool, args: Vec<str>, cwd: str) -> std.sys.BytesOutput
+    needs { std.sys.Process } fails { Diagnostic } {
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = child_args(tool, args)
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 900_000_000_000
+    let output = std.sys.run_bytes(cmd, 0) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { fail process_error(tool, .Timeout) }
+            fail process_error(tool, .Spawn)
+        },
+    }
+    complete_output(tool, output)?
+    output
+}
+
+priv fn decode_stdout(tool: Tool, output: std.sys.BytesOutput) -> str fails { Diagnostic } {
+    let .Code { code: 0 } = output.status else {
+        fail process_error(tool, .Terminated(output.status))
+    }
+    std.text.from_utf8(output.stdout) catch {
+        std.Malformed { .. } => fail process_error(tool, .InvalidOutput),
+    }
+}
+
+pub fn checked_text(tool: Tool, args: Vec<str>, cwd: str) -> str
+    needs { std.sys.Process } fails { Diagnostic } {
+    decode_stdout(tool, capture(tool, args, cwd)?)?
+}

@@ -1,0 +1,66 @@
+namespace reposync.git
+
+priv fn observed(relation: reposync.Relation) -> reposync.Comparison {
+    reposync.Comparison {
+        local: CommitId { value: "a81fc23000000000000000000000000000000000" },
+        remote: CommitId { value: "d932abc000000000000000000000000000000000" },
+        relation,
+    }
+}
+
+test "inspection stops clone-only work at a verified clone" {
+    let id = reposync.identity.RepoId.new("org", "repo")?
+    let repo = LocalClone { id, path: "repo" }
+    assert reposync.decide_inspection(.CloneOnly, .Missing) is .Clone
+    assert reposync.decide_inspection(.ForceUpdate, .Conflict(.UnsafePath)) is .Block(.Conflict(.UnsafePath))
+    assert reposync.decide_inspection(.CloneOnly, .MatchingClone(repo.clone())) is .Skip(.AlreadyCloned)
+    assert reposync.decide_inspection(.Sync, .MatchingClone(repo)) is .InspectCheckout(_)
+}
+
+test "checkout checks head and upstream before considering edits" {
+    let id = reposync.identity.RepoId.new("org", "repo")?
+    let repo = reposync.Repository { id, default_branch: .None, archived: false }
+    let checkout = reposync.Checkout { head: .Unborn, changes: .Modified }
+    assert reposync.decide_checkout(repo, checkout) is .Skip(.UnbornBranch)
+    checkout.head = .Detached
+    assert reposync.decide_checkout(repo, checkout) is .Block(.DetachedHead)
+    checkout.head = .Branch(reposync.Branch { name: "main", tracking: .None })
+    assert reposync.decide_checkout(repo, checkout) is .Block(.UnknownDefaultBranch)
+    repo.default_branch = .Some("dev")
+    assert reposync.decide_checkout(repo, checkout) is .Block(.NonDefaultBranch { .. })
+    repo.default_branch = .Some("main")
+    assert reposync.decide_checkout(repo, checkout) is .Block(.MissingUpstream)
+    checkout.head = .Branch(reposync.Branch { name: "main", tracking: .Other("fork/main") })
+    assert reposync.decide_checkout(repo, checkout) is .Block(.UnexpectedUpstream(_))
+    checkout.head = .Branch(reposync.Branch { name: "main", tracking: .Expected })
+    assert reposync.decide_checkout(repo, checkout) is .Fetch
+}
+
+test "edits block updates but not current branches" {
+    assert reposync.decide_update(.Sync, "main", observed(.Current), .Modified) is .Skip(.UpToDate)
+    assert reposync.decide_update(.Sync, "main", observed(.Behind(1)), .Modified) is .Block(.DirtyWorkingTree)
+    let action = reposync.decide_update(.ForceUpdate, "main", observed(.Behind(1)), .Clean)
+    assert action is .FastForward(_)
+    assert reposync.check_safety(move action, .Indeterminate) is .Block(.IndeterminateSafety)
+}
+
+test "only force discards local commits and only after checking collisions" {
+    let both: reposync.Relation = .Diverged { ahead: 2, behind: 4 }
+    assert reposync.decide_update(.Sync, "main", observed(.Ahead(3)), .Clean) is .Block(.Ahead(3))
+    assert reposync.decide_update(.Sync, "main", observed(both), .Clean) is .Block(.Diverged { ahead: 2, behind: 4 })
+    assert reposync.decide_update(.ForceUpdate, "main", observed(both), .Modified) is .Block(.DirtyWorkingTree)
+    let action = reposync.decide_update(.ForceUpdate, "main", observed(both), .Clean)
+    assert reposync.check_safety(action.clone(), .Collision(["file"])) is .Block(.FileCollision(_))
+    let .Reset(plan) = reposync.check_safety(move action, .Safe) else { assert false; return }
+    assert plan.commits_to_discard == 2
+    assert plan.update.branch == "main"
+    assert plan.update.current_commit.value() == observed(both).local.value()
+    assert plan.update.target_commit.value() == observed(both).remote.value()
+}
+
+test "reset preview abbreviates pinned IDs and reports discarded commits" {
+    let id = reposync.identity.RepoId.new("org", "worker")?
+    let action = reposync.decide_update(.ForceUpdate, "main", observed(.Ahead(1)), .Clean)
+    let .Reset(plan) = action else { assert false; return }
+    assert reposync.render_reset(id, plan) == "worker  main  a81fc23 -> d932abc  1 local commit"
+}

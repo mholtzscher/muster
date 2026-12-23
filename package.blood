@@ -1,0 +1,9 @@
+Package {
+    name: "reposync"
+    version: "0.1.0"
+    entry: "reposync.main"
+    ffi: Ffi {
+        symbols: ["reposync_publish"]
+        common: Link { c_sources: ["publish.c"] }
+    }
+}

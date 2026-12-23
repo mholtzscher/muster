@@ -1,0 +1,128 @@
+namespace reposync.git
+
+priv fn safe_directory(path: str, create: bool) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || path.contains("\0") { return false }
+    let parts = path.split("/")
+    for part in parts {
+        if part == ".." || part.eq_ignore_ascii_case(".git") { return false }
+    }
+    let prefix = if path.starts_with("/") { "/" } else { "." }
+    for part in parts {
+        if part.is_empty() || part == "." { continue }
+        prefix = std.path.join(prefix, part)
+        if create && !std.sys.Fs.exists(prefix)? {
+            if (try std.sys.Fs.create_dir_mode(prefix, 0o700)) is .Err(e) {
+                if e.kind != .Exists { fail e }
+            }
+        }
+        if std.sys.Fs.stat(prefix)?.kind != .Dir { return false }
+    }
+    true
+}
+
+pub fn prepare_root(directory: str, repositories: Vec<reposync.Repository>) -> ()
+    needs { std.sys.Fs } fails { reposync.RunError } {
+    let .Some(repo) = repositories.get_view(0) else { return }
+    if directory.is_empty() { fail .InvalidDestination(directory.clone()) }
+    let parent = std.path.join(directory, repo.id.owner().to_owned())
+    if !(safe_directory(parent, true) ?? false) { fail .InvalidDestination(parent) }
+}
+
+priv fn clone_url(id: reposync.identity.RepoId, protocol: reposync.Protocol) -> str {
+    let slug = "${id.owner()}/${id.name()}.git"
+    match protocol {
+        .Ssh => "git@github.com:$slug",
+        .Https => "https://github.com/$slug",
+    }
+}
+
+priv fn reserve_stage(parent: str) -> str
+    needs { std.sys.Fs } fails { reposync.RepoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(parent)
+    for attempt in 0..128 {
+        // '+' cannot occur in a repository name.
+        let name = ".reposync+$pid-$nonce-$attempt"
+        let path = std.path.join(parent, name)
+        std.sys.Fs.create_dir_mode(path, 0o700) catch {
+            std.sys.IoError { kind: .Exists, .. } => continue,
+            std.sys.IoError { .. } => fail .FilesystemFailed(path),
+        }
+        return name
+    }
+    fail .FilesystemFailed("Cannot reserve staging directory in $parent")
+}
+
+priv fn pinned_directory(path: str, fd: std.os.Fd) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !safe_directory(path, false)? { return false }
+    let .Some(id) = std.sys.Fs.stat_fd(fd)?.file_id() else { return false }
+    let entry = std.sys.Fs.stat(path)?
+    entry.kind == .Dir && entry.file_id() == .Some(id)
+}
+
+priv fn verify_stage(parent: str, parent_fd: std.os.Fd, path: str, fd: std.os.Fd)
+    needs { std.sys.Fs } fails { reposync.RepoError } {
+    if !(pinned_directory(parent, parent_fd) ?? false) || !(pinned_directory(path, fd) ?? false) {
+        fail .FilesystemFailed("Clone directory changed")
+    }
+}
+
+priv fn stage_clone(repo: reposync.Repository, protocol: reposync.Protocol,
+    parent: str, parent_fd: std.os.Fd, name: str, fd: std.os.Fd) -> reposync.Publication
+    needs { std.sys.Fs, std.sys.Process, reposync.Publisher } fails { reposync.RepoError } {
+    let path = std.path.join(parent, name)
+    verify_stage(parent, parent_fd, path, fd)?
+    let args: Vec<str> = ["clone", "--origin", "origin", "--", clone_url(repo.id, protocol), "."]
+    if (try reposync.checked_text(.Git, args, path)) is .Err(diagnostic) {
+        fail .CloneFailed(diagnostic)
+    }
+    verify_stage(parent, parent_fd, path, fd)?
+    if inspect(repo.id, path)? is .MatchingClone(_) {
+        verify_stage(parent, parent_fd, path, fd)?
+        return reposync.publish(parent, parent_fd, fd, name, repo.id.name().to_owned())?
+    }
+    fail .CloneFailed(reposync.Diagnostic {
+        tool: .Git, failure: .InvalidOutput, detail: "Staged clone failed verification",
+    })
+}
+
+pub fn clone_repo(repo: reposync.Repository, destination: str, protocol: reposync.Protocol) -> reposync.ApplyResult
+    needs { std.sys.Fs, std.sys.Process, reposync.Publisher } fails { reposync.RepoError } {
+    let parent = std.path.parent(destination) ?? ""
+    if repo.id.name().eq_ignore_ascii_case(".git") || destination != std.path.join(parent, repo.id.name().to_owned()) ||
+        !(safe_directory(parent, false) ?? false) { return .Blocked(.Conflict(.UnsafePath)) }
+    let parent_fd = std.sys.Fs.open(parent, .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { .. } => fail .FilesystemFailed(parent),
+    }
+    defer std.sys.Fs.close_quiet(move parent_fd)
+    if !(pinned_directory(parent, parent_fd) ?? false) { fail .FilesystemFailed(parent) }
+    let name = reserve_stage(parent)?
+    let path = std.path.join(parent, name)
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { .. } => fail .FilesystemFailed(path),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    // Only authorize cleanup after checking the freshly reserved directory.
+    verify_stage(parent, parent_fd, path, fd)?
+    let contents = std.sys.Fs.list_lossless(path) catch {
+        std.sys.IoError { .. } => fail .FilesystemFailed(path),
+    }
+    if !contents.entries.is_empty() || !contents.invalid.is_empty() {
+        fail .FilesystemFailed("Staging directory is not empty")
+    }
+    let result = try stage_clone(repo, protocol, parent, parent_fd, name, fd)
+    if !(result is .Ok(.Published)) {
+        verify_stage(parent, parent_fd, path, fd)?
+        reposync.discard_stage(parent, parent_fd, fd, name)?
+    }
+    match move result {
+        .Err(error) => fail error.clone(),
+        .Ok(.Unsupported) => .Blocked(.PublicationUnsupported),
+        .Ok(.Occupied) => {
+            let _ = inspect(repo.id, destination)?
+            .Blocked(.StalePlan)
+        },
+        .Ok(.Published) => .Applied,
+    }
+}

@@ -1,0 +1,81 @@
+namespace reposync
+
+priv fn archived_inventory() -> Discovery fails { reposync.identity.IdentityError } {
+    let repositories: Vec<Repository> = []
+    for i in 0..19 {
+        let id = reposync.identity.RepoId.new("owner", "repo-$i")?
+        repositories.push(Repository { id, archived: true, default_branch: .None })
+    }
+    Discovery { repositories, protocol: .Https }
+}
+
+priv fn archived_options(jobs: u64) -> Options {
+    Options { target: .Org("owner"), directory: ".", mode: .Sync,
+        include_archived: false, jobs, verbose: true }
+}
+
+test "sliding window collects each excluded archive once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+        provide { std.sys.Stdio.Null } {
+            let inventory = archived_inventory()?
+            let limits: Vec<u64> = [1, 4, 8]
+            for limit in limits {
+                let batch = Batch { results: [], resets: [] }
+                first_pass(mut batch, inventory, archived_options(limit), false, false)?
+                assert batch.resets.is_empty()
+                assert batch.results.len() == inventory.repositories.len()
+                let seen: Set<str> = Set.new()
+                for result in batch.results {
+                    assert result.outcome is .Skipped(.Archived)
+                    assert seen.insert(result.id.name().to_owned())
+                }
+            }
+        }
+    }
+}
+
+test "coordinator stops and joins outstanding jobs after output failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+        provide { std.sys.Stdio.BrokenPipe } {
+            let inventory = archived_inventory()?
+            let batch = Batch { results: [], resets: [] }
+            let result = try first_pass(mut batch, inventory, archived_options(4), false, false)
+            assert result is .Err(.OutputFailed(_))
+            assert batch.results.is_empty()
+        }
+    }
+}
+
+test "progress reflects starts before the first completion" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+        provide { std.sys.Stdio.Capture } {
+            let inventory = archived_inventory()?
+            let batch = Batch { results: [], resets: [] }
+            first_pass(mut batch, inventory, archived_options(1), true, false)?
+            let output = std.sys.Stdio.Capture.stdout_text()?
+            assert output.starts_with("\r${render_progress(0, 19, 1)}\r\x1b[2K")
+            assert !output.contains(" 0 active")
+        }
+    }
+}
+
+priv layer PartialStderr: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Stdio.write_err_bytes(bytes[..9])?
+        fail std.sys.io_of(std.os.EPIPE, "<stderr>")
+    }
+    fn eprintln(_s: str) {}
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+test "a partially written reset list is fatal" {
+    provide { std.sys.Stdio.Capture } {
+        provide { PartialStderr } {
+            let result = try write_reset_list("Resetting 1 repository\nrepo  main\n")
+            assert result is .Err(.OutputFailed(_))
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "Resetting"
+    }
+}

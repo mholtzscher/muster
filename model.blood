@@ -1,0 +1,202 @@
+namespace reposync
+
+pub enum Target { User(str), Org(str) }
+
+@derive(Copy)
+pub enum Mode { Sync, CloneOnly, ForceUpdate }
+
+@derive(Copy)
+pub enum Protocol { Ssh, Https }
+
+pub struct Options {
+    pub target: Target,
+    pub directory: str,
+    pub mode: Mode,
+    pub include_archived: bool,
+    pub jobs: u64,
+    pub verbose: bool,
+}
+
+pub struct Repository {
+    pub id: reposync.identity.RepoId,
+    pub default_branch: Option<str>,
+    pub archived: bool,
+}
+
+pub struct Discovery {
+    pub repositories: Vec<Repository>,
+    pub protocol: Protocol,
+}
+
+pub enum LocalState {
+    Missing,
+    Conflict(ConflictReason),
+    MatchingClone(reposync.git.LocalClone),
+}
+
+@derive(Copy)
+pub enum ConflictReason {
+    NotRepository,
+    OriginMissing,
+    OriginMismatch,
+    UnsafePath,
+}
+
+pub struct Checkout {
+    pub head: Head,
+    pub changes: TrackedChanges,
+}
+
+pub enum Head { Unborn, Detached, Branch(Branch) }
+
+pub struct Branch {
+    pub name: str,
+    pub tracking: Tracking,
+}
+
+pub enum Tracking { None, Other(str), Expected }
+
+@derive(Copy)
+pub enum TrackedChanges { Clean, Modified }
+
+pub struct Comparison {
+    pub local: reposync.git.CommitId,
+    pub remote: reposync.git.CommitId,
+    pub relation: Relation,
+}
+
+@derive(Copy)
+pub enum Relation {
+    Current,
+    Behind(u64),
+    Ahead(u64),
+    Diverged { ahead: u64, behind: u64 },
+}
+
+pub enum OverwriteSafety {
+    Safe,
+    Collision(Vec<str>),
+    Indeterminate,
+}
+
+pub enum InspectionDecision {
+    Clone,
+    InspectCheckout(reposync.git.LocalClone),
+    Skip(SkipReason),
+    Block(BlockReason),
+}
+
+pub enum CheckoutDecision {
+    Fetch,
+    Skip(SkipReason),
+    Block(BlockReason),
+}
+
+pub struct UpdatePlan {
+    pub branch: str,
+    pub current_commit: reposync.git.CommitId,
+    pub target_commit: reposync.git.CommitId,
+}
+
+pub struct ResetPlan {
+    pub update: UpdatePlan,
+    pub commits_to_discard: u64,
+}
+
+pub enum Action {
+    Clone,
+    FastForward(UpdatePlan),
+    Reset(ResetPlan),
+    Skip(SkipReason),
+    Block(BlockReason),
+}
+
+@derive(Copy)
+pub enum SkipReason {
+    Archived,
+    AlreadyCloned,
+    UpToDate,
+    UnbornBranch,
+}
+
+pub enum BlockReason {
+    Conflict(ConflictReason),
+    DirtyWorkingTree,
+    DetachedHead,
+    UnknownDefaultBranch,
+    NonDefaultBranch { current: str, expected: str },
+    MissingUpstream,
+    UnexpectedUpstream(str),
+    Ahead(u64),
+    Diverged { ahead: u64, behind: u64 },
+    FileCollision(Vec<str>),
+    IndeterminateSafety,
+    PublicationUnsupported,
+    StalePlan,
+}
+
+pub enum ApplyResult { Applied, Blocked(BlockReason) }
+
+@derive(Copy)
+pub enum Tool { Gh, Git }
+
+@derive(Copy)
+pub enum ProcessFailure {
+    Spawn,
+    Terminated(std.sys.Exit),
+    Timeout,
+    Truncated,
+    InvalidOutput,
+}
+
+pub struct Diagnostic {
+    pub tool: Tool,
+    pub failure: ProcessFailure,
+    pub detail: str,
+}
+
+pub enum RunError {
+    InvalidOptions(str),
+    MissingTool(Tool),
+    AuthenticationFailed(Diagnostic),
+    DiscoveryFailed(Diagnostic),
+    InvalidDestination(str),
+    OutputFailed(str),
+}
+
+pub enum RepoError {
+    InspectFailed(Diagnostic),
+    CloneFailed(Diagnostic),
+    FetchFailed(Diagnostic),
+    CompareFailed(Diagnostic),
+    FastForwardFailed(Diagnostic),
+    ResetFailed(Diagnostic),
+    FilesystemFailed(str),
+}
+
+pub enum JobResult {
+    Complete(RepoResult),
+    PendingReset { repo: reposync.git.LocalClone, plan: ResetPlan },
+}
+
+pub enum Outcome {
+    Cloned,
+    FastForwarded(u64),
+    Reset,
+    Skipped(SkipReason),
+    Blocked(BlockReason),
+    Failed(RepoError),
+}
+
+pub struct RepoResult {
+    pub id: reposync.identity.RepoId,
+    pub outcome: Outcome,
+}
+
+pub struct Report {
+    pub results: Vec<RepoResult>,
+    pub elapsed_ns: u64,
+}
+
+@derive(Copy)
+pub enum Publication { Published, Occupied, Unsupported }

@@ -1,0 +1,41 @@
+namespace reposync.identity
+
+pub struct RepoId {
+    priv owner: str,
+    priv name: str,
+}
+
+@derive(Copy)
+pub enum IdentityError { InvalidOwner, InvalidName }
+
+pub fn RepoId.owner(id: RepoId) -> view str { id.owner }
+pub fn RepoId.name(id: RepoId) -> view str { id.name }
+
+priv fn alphanumeric(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+pub fn valid_owner(login: str) -> bool {
+    if login.is_empty() || login.len() > 39 || login.starts_with("-") ||
+        login.ends_with("-") || login.contains("--") { return false }
+    for c in login.chars() {
+        if !alphanumeric(c) && c != '-' { return false }
+    }
+    true
+}
+
+pub fn RepoId.new(move owner: str, move name: str) -> RepoId fails { IdentityError } {
+    if !valid_owner(owner) { fail .InvalidOwner }
+    if name.is_empty() || name.len() > 100 || name == "." || name == ".." ||
+        name.eq_ignore_ascii_case(".git") {
+        fail .InvalidName
+    }
+    for c in name.chars() {
+        if !alphanumeric(c) && c != '-' && c != '_' && c != '.' { fail .InvalidName }
+    }
+    RepoId { owner, name }
+}
+
+pub fn same(a: RepoId, b: RepoId) -> bool {
+    a.owner.eq_ignore_ascii_case(b.owner) && a.name.eq_ignore_ascii_case(b.name)
+}

@@ -1,0 +1,63 @@
+namespace reposync.git
+
+priv fn clone_fixture() -> reposync.Repository fails { reposync.identity.IdentityError } {
+    reposync.Repository {
+        id: reposync.identity.RepoId.new("Owner", "project")?,
+        default_branch: .None,
+        archived: false,
+    }
+}
+
+test "clone URLs preserve canonical spelling" {
+    let repo = clone_fixture()?
+    assert clone_url(repo.id, .Https) == "https://github.com/Owner/project.git"
+    assert clone_url(repo.id, .Ssh) == "git@github.com:Owner/project.git"
+}
+
+test "prepare root creates only discovered parents and rejects links" {
+    provide { std.sys.MemFs } {
+        prepare_root("/root", [])?
+        assert !std.sys.Fs.exists("/root")?
+        let repos: Vec<reposync.Repository> = [clone_fixture()?]
+        for bad in ["/new/.GiT/objects", "/new/../other"] {
+            assert (try prepare_root(bad, repos)).is_err()
+            assert !std.sys.Fs.exists("/new")?
+        }
+        prepare_root("/root/sub", repos)?
+        assert std.sys.Fs.list("/root/sub/Owner")?.is_empty()
+        std.sys.Fs.symlink("/root", "/alias")?
+        assert (try prepare_root("/alias/new", repos)).is_err()
+        assert !std.sys.Fs.exists("/root/new")?
+        std.sys.Fs.symlink("/root/sub/Owner", "/root/Owner")?
+        assert (try prepare_root("/root", repos)).is_err()
+    }
+}
+
+test "staging ignores remnants and rejects a replaced directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let first = reserve_stage(tmp.path())?
+        let next = reserve_stage(tmp.path())?
+        assert first != next
+        let path = tmp.join(next)?
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert pinned_directory(path, fd)?
+        std.sys.Fs.rename(path, tmp.join("moved")?)?
+        std.sys.Fs.create_dir(path)?
+        assert !pinned_directory(path, fd)?
+    }
+}
+
+test "clone refuses an unsafe parent before running Git" {
+    provide { std.sys.Host, reposync.Publisher } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let alias = tmp.join("Owner")?
+        std.sys.Fs.symlink(tmp.path(), alias)?
+        let destination = std.path.join(alias, "project")
+        assert clone_repo(clone_fixture()?, destination, .Ssh)? is .Blocked(.Conflict(.UnsafePath))
+        assert std.sys.Fs.list(tmp.path())?.len() == 1
+    }
+}

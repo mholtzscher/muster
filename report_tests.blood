@@ -1,0 +1,100 @@
+namespace reposync
+
+priv fn sample_result(move outcome: Outcome) -> RepoResult fails { reposync.identity.IdentityError } {
+    let id = reposync.identity.RepoId.new("org", "docs")?
+    RepoResult { id, outcome }
+}
+
+test "empty, current and mixed summaries account for hidden skips" {
+    let report = Report { results: [], elapsed_ns: 8399999999 }
+    assert render_summary(report) == "  No repositories found\n  Completed in 8.4s"
+    report.results.push(sample_result(.Skipped(.UpToDate))?)
+    assert render_summary(report) == "  1 up to date\n  Completed in 8.4s"
+    report.results.push(sample_result(.Skipped(.Archived))?)
+    report.results.push(sample_result(.Skipped(.AlreadyCloned))?)
+    report.results.push(sample_result(.Skipped(.UnbornBranch))?)
+    report.results.push(sample_result(.Cloned)?)
+    report.results.push(sample_result(.FastForwarded(12))?)
+    report.results.push(sample_result(.Reset)?)
+    assert exit_status(report) == 0
+    report.results.push(sample_result(.Blocked(.StalePlan))?)
+    assert exit_status(report) == 1
+    report.results.push(sample_result(.Failed(.FilesystemFailed("read")))?)
+    assert render_summary(report) == "  1 cloned · 1 updated · 1 reset · 1 current · 1 archived · 2 skipped · 1 blocked · 1 failed\n  Completed in 8.4s"
+    assert render_progress(84, 152, 4) == "  84/152 checked · 4 active"
+}
+
+test "only verbose reports skips and only labels get color" {
+    let current = sample_result(.Skipped(.UpToDate))?
+    assert render_result(current, false, true) is .None
+    assert (render_result(current, true, true) ?? "") == "  \x1b[2mcurrent\x1b[0m   docs"
+    assert (render_result(sample_result(.Skipped(.Archived))?, true, false) ?? "") == "  skipped   docs  archived"
+    assert (render_result(sample_result(.FastForwarded(1))?, false, false) ?? "") == "  updated   docs  1 commit"
+    assert (render_result(sample_result(.FastForwarded(2))?, false, true) ?? "") == "  \x1b[36mupdated\x1b[0m   docs  2 commits"
+    assert (render_result(sample_result(.Cloned)?, false, true) ?? "") == "  \x1b[32mcloned\x1b[0m    docs"
+    assert (render_result(sample_result(.Reset)?, false, true) ?? "") == "  \x1b[35mreset\x1b[0m     docs"
+    let branch = sample_result(.Blocked(.NonDefaultBranch { current: "topic", expected: "main" }))?
+    assert (render_result(branch, false, true) ?? "") == "  \x1b[33mblocked\x1b[0m   docs  on topic, expected main"
+}
+
+test "failure categories survive while untrusted stderr is omitted" {
+    let d = Diagnostic {
+        tool: .Git,
+        failure: .Terminated(.Code { code: 7 }),
+        detail: "https://secret@github.com/\n\x1b[31m",
+    }
+    let failed = sample_result(.Failed(.FetchFailed(d.clone())))?
+    assert (render_result(failed, false, true) ?? "") == "  \x1b[31mfailed\x1b[0m    docs  fetch failed (git: exit code 7)"
+    assert exit_status(Report { results: [failed], elapsed_ns: 0 }) == 1
+    d.tool = .Gh
+    d.failure = .Terminated(.Signal { number: 9 })
+    assert render_run_error(.DiscoveryFailed(d.clone())) == "error: repository discovery failed (gh: signal 9)"
+    d.failure = .Terminated(.Unknown)
+    assert render_run_error(.DiscoveryFailed(d.clone())).contains("unknown termination status")
+    d.failure = .Timeout
+    assert render_run_error(.DiscoveryFailed(d.clone())).contains("timed out")
+    d.failure = .Spawn
+    assert render_run_error(.DiscoveryFailed(d.clone())).contains("could not start")
+    d.failure = .Truncated
+    assert render_run_error(.DiscoveryFailed(d.clone())).contains("output truncated")
+    assert render_run_error(.AuthenticationFailed(d)).ends_with("Run `gh auth login` to authenticate.")
+    assert !render_run_error(.InvalidDestination("https://secret@github.com")).contains("secret")
+}
+
+test "escape controls and bound collision lines after escaping" {
+    let path = "é\n\x1b[2J\u{202e}"
+    for i in 0..1000 { path.push("\r") }
+    let blocked = sample_result(.Blocked(.FileCollision([path])))?
+    let line = render_result(blocked, false, false) ?? ""
+    assert line.contains("é\\n\\u{001b}[2J\\u{202e}")
+    assert line.ends_with("...")
+    assert !line.contains("\n")
+    assert !line.contains("\x1b")
+    assert !line.contains("\u{202e}")
+    assert line.len() < 256
+}
+
+test "branch punctuation survives mismatch and reset rendering" {
+    let result = sample_result(.Blocked(.NonDefaultBranch {
+        current: "release@next", expected: "feature=x",
+    }))?
+    assert (render_result(result, false, false) ?? "") == "  blocked   docs  on release@next, expected feature=x"
+    for branch in ["release@next", "feature=x"] {
+        let line = reset_line(result.id, branch, "a81fc230", "d932abc0", 1)
+        assert line == "docs  $branch  a81fc23 -> d932abc  1 local commit"
+    }
+}
+
+test "branch displays remain bounded and diagnostics keep stricter redaction" {
+    let branch = "topic@\n\x1b\u{202e}"
+    for i in 0..200 { branch.push("=") }
+    let text = visible_branch(branch)
+    assert text.starts_with("topic@\\n\\u{001b}\\u{202e}")
+    assert text.ends_with("...")
+    assert text.len() < 160
+    assert visible_branch("https://user:secret@github.com") == "[redacted]"
+    assert visible_branch("ghp_secret") == "[redacted]"
+    assert visible_branch("github_pat_secret") == "[redacted]"
+    assert visible("user@host") == "[redacted]"
+    assert visible("TOKEN=secret") == "[redacted]"
+}

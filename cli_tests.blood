@@ -1,0 +1,136 @@
+namespace reposync
+
+priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
+    let args: Vec<std.bytes.Bytes> = []
+    for word in words {
+        let arg = std.bytes.Bytes.new()
+        arg.push_str(word)
+        args.push(move arg)
+    }
+    args
+}
+
+test "user defaults" {
+    let opts = parse(argv(["user", "Test-user"]))?
+    assert opts.target is .User("Test-user")
+    assert opts.mode is .Sync
+    assert opts.directory == "."
+    assert opts.jobs == 4
+    assert !opts.verbose && !opts.include_archived
+}
+
+test "organization flags and mode selection" {
+    let opts = parse(argv(["org", "Example", "--dir", "a b", "--jobs", "1",
+        "--verbose", "--include-archived", "--clone-only"]))?
+    assert opts.target is .Org("Example")
+    assert opts.mode is .CloneOnly
+    assert opts.directory == "a b"
+    assert opts.jobs == 1
+    assert opts.verbose && opts.include_archived
+    assert parse(argv(["user", "u", "--force-update"]))?.mode is .ForceUpdate
+}
+
+priv fn rejected(args: Vec<std.bytes.Bytes>) -> bool {
+    try {
+        let _ = parse(args)?
+        false
+    } catch {
+        cli.Usage { code, .. } => code == 2,
+        RunError.InvalidOptions(_) => true,
+        RunError.MissingTool(_) => false,
+        RunError.AuthenticationFailed(_) => false,
+        RunError.DiscoveryFailed(_) => false,
+        RunError.InvalidDestination(_) => false,
+        RunError.OutputFailed(_) => false,
+    }
+}
+
+test "invalid arguments" {
+    assert rejected(argv([]))
+    assert rejected(argv(["org"]))
+    assert rejected(argv(["team", "x"]))
+    for login in ["", "../owner", "a--b", "a-", "a b"] {
+        assert rejected(argv(["user", login.clone()]))
+    }
+    for flag in ["--update", "--no-update", "--yes", "--unknown", "--dir", "--jobs"] {
+        assert rejected(argv(["org", "a", flag.clone()]))
+    }
+    for n in ["0", "-1", "18446744073709551616", "two"] {
+        assert rejected(argv(["user", "a", "--jobs", n.clone()]))
+    }
+    assert rejected(argv(["org", "a", "--dir", ""]))
+    assert rejected(argv(["org", "a", "--clone-only", "--force-update"]))
+    let args = argv(["org", "a", "--dir"])
+    let bad = std.bytes.Bytes.new()
+    bad.push_byte(255)
+    args.push(move bad)
+    assert rejected(args)
+}
+
+priv fn help_warns(words: Vec<str>) -> bool {
+    try {
+        let _ = parse(argv(words))?
+        false
+    } catch {
+        cli.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&
+            message.contains("without prompting"),
+        RunError.InvalidOptions(_) => false,
+        RunError.MissingTool(_) => false,
+        RunError.AuthenticationFailed(_) => false,
+        RunError.DiscoveryFailed(_) => false,
+        RunError.InvalidDestination(_) => false,
+        RunError.OutputFailed(_) => false,
+    }
+}
+
+test "root and subcommand help warn about force" {
+    assert help_warns(["--help"])
+    assert help_warns(["org", "--help"])
+    assert help_warns(["user", "--help"])
+}
+
+test "preserve status and omit unsafe output" {
+    let statuses: Vec<std.sys.Exit> = [.Code { code: 7 }, .Signal { number: 15 }, .Unknown]
+    for status in statuses {
+        let output = std.sys.BytesOutput {
+            status, stdout: [255], stderr: std.bytes.of_str("https://user:secret@example.org\n\x1b"),
+        }
+        complete_output(.Git, output)?
+        let result = try decode_stdout(.Git, output)
+        let .Err(d) = result else {
+            assert false
+            return
+        }
+        assert d.detail.is_empty()
+        assert d.failure is .Terminated(actual) && actual == status
+    }
+}
+
+test "incomplete captures and invalid text" {
+    let output = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: [255], truncated: true }
+    assert (try complete_output(.Gh, output)) is .Err(Diagnostic { failure: .Truncated, .. })
+    output.truncated = false
+    output.timed_out = true
+    assert (try complete_output(.Gh, output)) is .Err(Diagnostic { failure: .Timeout, .. })
+    output.timed_out = false
+    output.spawn = .Some(std.sys.IoError { kind: .NotFound, path: "secret" })
+    assert (try complete_output(.Gh, output)) is .Err(Diagnostic { failure: .Spawn, .. })
+    output.spawn = .None
+    assert (try decode_stdout(.Gh, output)) is .Err(Diagnostic { failure: .InvalidOutput, .. })
+}
+
+test "Git ancestry checks and ref updates disable replacement objects" {
+    for (command, flag) in [("merge-base", "--is-ancestor"), ("update-ref", "--stdin")] {
+        let args = child_args(.Git, [command.clone(), flag.clone()])
+        assert args.slice(0, args.len() - 3).contains("GIT_NO_REPLACE_OBJECTS=1")
+        assert args[args.len() - 3] == "git"
+    }
+}
+
+test "Git capture keeps argv and output boundaries" {
+    provide { std.sys.Host } {
+        assert checked_text(.Git, ["-c", "test.value= value ; ", "config", "--get", "test.value"], ".")? == " value ; \n"
+        let output = capture(.Git, ["check-ref-format", ".."], ".")?
+        assert output.status is .Code { code: 1 }
+    }
+}

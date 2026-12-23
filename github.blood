@@ -1,0 +1,142 @@
+namespace reposync
+
+@derive(std.Json)
+priv struct GithubOwner { priv login: str }
+
+@derive(std.Json)
+priv struct GithubRow {
+    priv owner: GithubOwner,
+    priv name: str,
+    // A missing key is malformed; explicit null is valid.
+    @std.Json(raw)
+    priv default_branch: str,
+    priv archived: bool,
+    priv visibility: str,
+    @std.Json(rename: "private")
+    priv is_private: Option<bool>,
+}
+
+priv struct GithubQuery {
+    priv owner: str,
+    priv endpoint: str,
+    priv public_only: bool,
+}
+
+priv fn github_query(target: Target, login: str) -> GithubQuery {
+    match target {
+        .Org(org) => GithubQuery {
+            owner: org.clone(), endpoint: "/orgs/$org/repos?type=all", public_only: false,
+        },
+        .User(user) => {
+            let own = user.eq_ignore_ascii_case(login)
+            GithubQuery {
+                owner: user.clone(),
+                endpoint: if own { "/user/repos?affiliation=owner" } else { "/users/$user/repos?type=owner" },
+                public_only: !own,
+            }
+        },
+    }
+}
+
+priv fn github_invalid(detail: str) -> RunError {
+    .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput, detail: detail.clone() })
+}
+
+priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
+    let pages = std.json.decode<Vec<Vec<GithubRow>>>(text) catch {
+        std.json.Bad { .. } => fail github_invalid("Malformed GitHub repository pages")
+    }
+    if pages.is_empty() { fail github_invalid("Missing GitHub repository page") }
+    let repos: Vec<Repository> = []
+    let seen: Map<str, u64> = Map.new()
+    let visibility: Vec<str> = []
+    for page in pages {
+        if page.is_empty() && pages.len() > 1 { fail github_invalid("Empty GitHub pagination page") }
+        for row in page {
+            let owner = row.owner.login
+            if !owner.eq_ignore_ascii_case(query.owner) || (!repos.is_empty() && repos[0].id.owner() != owner) {
+                fail github_invalid("Unexpected GitHub repository owner")
+            }
+            if row.visibility != "public" && (query.public_only || (row.visibility != "private" && row.visibility != "internal")) {
+                fail github_invalid("Unexpected GitHub repository visibility")
+            }
+            if row.is_private is .Some(flag) {
+                if flag != (row.visibility != "public") {
+                    fail github_invalid("Inconsistent GitHub repository visibility")
+                }
+            }
+            let id = reposync.identity.RepoId.new(owner.clone(), row.name.clone()) catch {
+                reposync.identity.IdentityError.InvalidOwner => fail github_invalid("Invalid GitHub owner"),
+                reposync.identity.IdentityError.InvalidName => fail github_invalid("Invalid GitHub repository name"),
+            }
+            let branch = std.json.decode<Option<str>>(row.default_branch) catch {
+                std.json.Bad { .. } => fail github_invalid("Malformed GitHub default branch")
+            }
+            if branch is .Some(name) {
+                if name.is_empty() || name.contains("\0") || name.contains("\n") || name.contains("\r") {
+                    fail github_invalid("Invalid GitHub default branch")
+                }
+            }
+            let key = std.text.ascii_lower_str(row.name)
+            if seen.lookup(key) is .Some(i) {
+                let previous = repos[i]
+                if previous.id.name() != row.name || previous.default_branch != branch ||
+                    previous.archived != row.archived || visibility[i] != row.visibility {
+                    fail github_invalid("Conflicting GitHub repository entries")
+                }
+                continue
+            }
+            seen.insert(move key, repos.len())
+            visibility.push(row.visibility.clone())
+            repos.push(Repository { id, default_branch: branch, archived: row.archived })
+        }
+    }
+    repos
+}
+
+priv fn github_protocol(text: str) -> Protocol fails { RunError } {
+    match text.trim() {
+        "ssh" => .Ssh,
+        "https" => .Https,
+        _ => fail github_invalid("Invalid github.com git_protocol"),
+    }
+}
+
+priv fn github_account_error(move diagnostic: Diagnostic) -> RunError {
+    if diagnostic.failure is .Terminated(.Code { code: 4 }) {
+        return .AuthenticationFailed(diagnostic)
+    }
+    .DiscoveryFailed(diagnostic)
+}
+
+pub fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { RunError } {
+    for tool in [Tool.Gh, Tool.Git] {
+        let _ = checked_text(tool, ["--version"], ".") catch {
+            Diagnostic { tool, failure, detail } => {
+                if failure is .Spawn { fail .MissingTool(tool) }
+                // env reports an unavailable or unexecutable command through its exit status.
+                if failure is .Terminated(.Code { code }) {
+                    if code == 126 || code == 127 { fail .MissingTool(tool) }
+                }
+                fail .DiscoveryFailed(Diagnostic { tool, failure, detail })
+            },
+        }
+    }
+    let account = checked_text(.Gh, ["api", "--hostname", "github.com", "/user"], ".") catch {
+        Diagnostic { tool, failure, detail } => fail github_account_error(Diagnostic { tool, failure, detail })
+    }
+    let active = std.json.decode<GithubOwner>(account) catch {
+        std.json.Bad { .. } => fail github_invalid("Malformed GitHub account")
+    }
+    if !reposync.identity.valid_owner(active.login) { fail github_invalid("Invalid active GitHub login") }
+    let query = github_query(target, active.login)
+    if !reposync.identity.valid_owner(query.owner) { fail .InvalidOptions("Invalid GitHub login") }
+    let preference = checked_text(.Gh, ["config", "get", "git_protocol", "--host", "github.com"], ".") catch {
+        Diagnostic { tool, failure, detail } => fail .DiscoveryFailed(Diagnostic { tool, failure, detail })
+    }
+    let protocol = github_protocol(preference)?
+    let pages = checked_text(.Gh, ["api", "--paginate", "--slurp", "--hostname", "github.com", query.endpoint.clone()], ".") catch {
+        Diagnostic { tool, failure, detail } => fail .DiscoveryFailed(Diagnostic { tool, failure, detail })
+    }
+    Discovery { repositories: github_inventory(query, pages)?, protocol }
+}

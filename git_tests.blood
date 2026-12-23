@@ -1,0 +1,127 @@
+namespace reposync.git
+
+test "origin requires a single matching GitHub identity" {
+    let id = reposync.identity.RepoId.new("Org", "Repo")?
+    for url in ["git@github.com:org/repo", "ssh://git@github.com/Org/repo.git", "https://GITHUB.com/org/Repo.git"] {
+        assert matches_origin(id, url)
+    }
+    for url in ["git@github.com:other/repo", "https://github.com.example/org/repo",
+        "https://github.com/org/repo\nhttps://github.com/org/repo", "https://github.com/org/../repo"] {
+        assert !matches_origin(id, url)
+    }
+}
+
+priv fn fixture_git(path: str, args: Vec<str>) needs { std.sys.Process } fails { reposync.Diagnostic } {
+    let _ = reposync.checked_text(.Git, args, path)?
+}
+
+priv fn fixture_commit(path: str, message: str) needs { std.sys.Process } fails { reposync.Diagnostic } {
+    fixture_git(path, ["-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+        "commit", "--no-gpg-sign", "--allow-empty", "-m", message.clone()])?
+}
+
+test "inspection rejects parent discovery and linked metadata" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close() ?? ()
+        let id = reposync.identity.RepoId.new("org", "repo")?
+        let root = temp.path().clone()
+        let child = temp.join("nested")?
+        assert inspect(id, child)? is .Missing
+        fixture_git(root, ["init", "-b", "main"])?
+        assert inspect(id, root)? is .Conflict(.OriginMissing)
+        fixture_git(root, ["remote", "add", "origin", "git@github.com:org/repo.git"])?
+        std.sys.Fs.create_dir(child)?
+        assert inspect(id, child)? is .Conflict(.NotRepository)
+        std.sys.write_text("$child/.git", "gitdir: ../.git\n")?
+        assert inspect(id, child)? is .Conflict(.UnsafePath)
+        let .MatchingClone(repo) = inspect(id, root)? else {
+            assert false
+            return
+        }
+        assert repo.root_id.is_some() && repo.root_id == std.sys.Fs.lstat(root)?.file_id()
+        assert repo.metadata_id.is_some() && repo.metadata_id == std.sys.Fs.lstat("$root/.git")?.file_id()
+        assert checkout(repo)?.head is .Unborn
+        let link = std.sys.command("ln")
+        link.args = ["-s", "heads", "$root/.git/refs/alias"]
+        assert std.sys.run_bytes(link, 1024)?.status is .Code { code: 0 }
+        assert inspect(id, root)? is .Conflict(.UnsafePath)
+        std.sys.Fs.remove_tree("$root/.git/refs/alias")?
+        fixture_git(root, ["config", "--add", "remote.origin.url", "git@github.com:org/repo.git"])?
+        assert inspect(id, root)? is .Conflict(.OriginMismatch)
+    }
+}
+
+test "inspection rejects grafts and linked info directories" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close() ?? ()
+        let root = temp.path().clone()
+        let id = reposync.identity.RepoId.new("org", "repo")?
+        fixture_git(root, ["init", "-b", "main"])?
+        fixture_git(root, ["remote", "add", "origin", "git@github.com:org/repo.git"])?
+        let info = "$root/.git/info"
+        std.sys.Fs.make_dir_all(info)?
+        std.sys.write_text("$info/grafts", "")?
+        assert inspect(id, root)? is .Conflict(.UnsafePath)
+        std.sys.Fs.remove_tree("$info/grafts")?
+        let link = std.sys.command("ln")
+        link.args = ["-s", "missing", "$info/grafts"]
+        assert std.sys.run_bytes(link, 1024)?.status is .Code { code: 0 }
+        assert inspect(id, root)? is .Conflict(.UnsafePath)
+        std.sys.Fs.remove_tree(info)?
+        link.args = ["-s", "objects", info.clone()]
+        assert std.sys.run_bytes(link, 1024)?.status is .Code { code: 0 }
+        assert inspect(id, root)? is .Conflict(.UnsafePath)
+    }
+}
+
+test "fetch isolates default ref and compares rewritten history" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close() ?? ()
+        let root = temp.path().clone()
+        let local = temp.join("local")?
+        let id = reposync.identity.RepoId.new("org", "repo")?
+        fixture_git(root, ["init", "-b", "main"])?
+        fixture_commit(root, "base")?
+        fixture_git(root, ["clone", "--no-local", ".", "local"])?
+        fixture_git(local, ["remote", "set-url", "origin", "https://github.com/org/repo"])?
+        fixture_git(local, ["config", "url.$root.insteadOf", "https://github.com/org/repo"])?
+        let .MatchingClone(repo) = inspect(id, local)? else {
+            assert false
+            return
+        }
+        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Expected
+        assert compare(repo, fetch_default(repo, "main")?)?.relation is .Current
+        std.sys.write_text("$local/note", "untracked")?
+        assert checkout(repo)?.changes is .Clean
+        fixture_git(local, ["add", "note"])?
+        assert checkout(repo)?.changes is .Modified
+        fixture_git(local, ["reset", "--", "note"])?
+        fixture_git(local, ["config", "fetch.prune", "true"])?
+        fixture_git(local, ["update-ref", "refs/remotes/origin/keep", "HEAD"])?
+        fixture_commit(root, "remote")?
+        fixture_git(root, ["branch", "other"])?
+        fixture_git(root, ["tag", "new"])?
+        for bad in ["", "*", "main:refs/heads/local", "-f", "HEAD", "main\0other", "../main", "main~1"] {
+            assert (try fetch_default(repo, bad)) is .Err(.FetchFailed(_))
+        }
+        assert resolve_commit(local, "refs/remotes/origin/main")?.value == resolve_commit(local, "HEAD")?.value
+        let tip = fetch_default(repo, "main")?
+        assert compare(repo, tip)?.relation is .Behind(1)
+        assert resolve_commit(local, "refs/remotes/origin/keep")?.value == resolve_commit(local, "HEAD")?.value
+        assert probe_git(local, ["show-ref", "--verify", "--quiet", "refs/remotes/origin/other"])?.is_none()
+        assert probe_git(local, ["show-ref", "--verify", "--quiet", "refs/tags/new"])?.is_none()
+        fixture_commit(local, "local")?
+        fixture_git(root, ["reset", "--soft", "HEAD~1"])?
+        fixture_commit(root, "rewrite")?
+        let rewritten = fetch_default(repo, "main")?
+        assert rewritten.value != tip.value
+        assert compare(repo, rewritten)?.relation is .Diverged { ahead: 1, behind: 1 }
+        fixture_git(root, ["branch", "-m", "renamed"])?
+        assert (try fetch_default(repo, "main")) is .Err(.FetchFailed(_))
+        fixture_git(local, ["config", "--add", "branch.main.merge", "refs/heads/other"])?
+        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Other(_)
+    }
+}
