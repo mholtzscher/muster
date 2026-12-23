@@ -46,14 +46,28 @@ test "coordinator stops and joins outstanding jobs after output failure" {
     }
 }
 
+test "only a measured shrink that wraps the progress line clears its suffix" {
+    provide { std.sys.Stdio.Capture } {
+        let line = "  0/19 checked · 1 active · repo-0"
+        let width = std.text.str_width(line)
+        assert width > 32 && width < 44
+        clear_progress(line, 44, 32)?
+        clear_progress(line, 44, width)?
+        clear_progress(line, 44, 44)?
+        clear_progress(line, 44, 0)?
+        clear_progress(line, 0, 32)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[J\x1b[2K\x1b[2K\x1b[2K\x1b[2K"
+    }
+}
+
 test "progress reflects starts before the first completion" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.Capture } {
+        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
             let inventory = archived_inventory()?
             let batch = Batch { results: [], resets: [] }
             first_pass(mut batch, inventory, archived_options(1), true, false)?
             let output = std.sys.Stdio.Capture.stdout_text()?
-            assert output.starts_with("\r${render_progress(0, 19, 1)}\r\x1b[2K")
+            assert output.starts_with("\r  0/19 checked · 1 active · repo-0\r\x1b[2K")
             assert !output.contains(" 0 active")
         }
     }
@@ -77,5 +91,49 @@ test "a partially written reset list is fatal" {
             assert result is .Err(.OutputFailed(_))
         }
         assert std.sys.Stdio.Capture.stderr_text()? == "Resetting"
+    }
+}
+
+priv layer FixedTerminal: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
+        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
+    }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.EPIPE, "<tty>")
+    }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
+}
+
+test "progress orders late start events by time and removes the finished index" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
+            let inventory = archived_inventory()?
+            let batch = Batch { results: [], resets: [] }
+            let active: Vec<ActiveRepo> = []
+            let channel = std.sync.Channel.new<WorkerEvent>(4)
+            let now = std.sys.Clock.now()
+            let _ = channel.send(.Started { index: 0, start_ns: now + 1 })
+            let _ = channel.send(.Started { index: 1, start_ns: now })
+            let job = complete(inventory.repositories[1], .Skipped(.Archived))
+            let _ = channel.send(.Finished { index: 1, job })
+            let received = try receive(mut batch, channel, archived_options(2), 0, inventory, mut active, false)
+            std.sync.Channel.close(channel)
+            std.sync.Channel.release(move channel)
+            assert received.is_ok()
+            assert active.len() == 1 && active[0].index == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("2 active · repo-1, repo-0\r\x1b[2K")
+        }
+    }
+}
+
+test "failed live progress write joins outstanding workers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
+            let inventory = archived_inventory()?
+            let batch = Batch { results: [], resets: [] }
+            let result = try first_pass(mut batch, inventory, archived_options(4), true, false)
+            assert result is .Err(.OutputFailed(_))
+            assert batch.results.is_empty()
+        }
     }
 }

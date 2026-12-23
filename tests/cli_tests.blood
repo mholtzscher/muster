@@ -305,6 +305,10 @@ priv fn strip_color(text: str) -> str {
     plain
 }
 
+priv fn strip_erase_line(part: str) -> str {
+    part.replace("\x1b[K", "").replace("\x1b[0K", "").replace("\x1b[2K", "")
+}
+
 test "terminal progress and color" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
@@ -339,7 +343,7 @@ test "terminal progress and color" {
                             progress = true
                         }
                     }
-                    let clean = part.replace("\x1b[K", "").replace("\x1b[0K", "").replace("\x1b[2K", "")
+                    let clean = strip_erase_line(part)
                     if clean != part || clean.len() >= visible.len() {
                         visible = clean.clone()
                     } else {
@@ -350,5 +354,103 @@ test "terminal progress and color" {
             }
             assert progress
         }
+    }
+}
+
+priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let command = "${tool("stty")} cols $cols && exec \"$$REPOSYNC_BIN\" org team --jobs $jobs"
+    let args: Vec<str> = if run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin" {
+        ["-q", "/dev/null", "/bin/sh", "-c", command.clone()]
+    } else {
+        ["-qec", command.clone(), "/dev/null"]
+    }
+    let out = strip_color(run(home, tool("script"), args, extra, 0)?)
+    assert out.contains("Completed in")
+    let frames: Vec<str> = []
+    let completed: Vec<str> = []
+    for part in out.replace("\r", "\n").lines() {
+        let frame = strip_erase_line(part)
+        let fields = std.text.split_whitespace(frame)
+        if fields.len() == 2 && fields[0] == "cloned" { completed.push(fields[1].clone()) }
+        if !frame.contains(" checked") { continue }
+        assert frame.starts_with("  ${completed.len()}/$jobs checked · ")
+        // Fixture names and punctuation occupy one cell per character.
+        let width = 0u64
+        for _ in frame.chars() { width += 1 }
+        assert width < cols
+        for name in completed { assert !frame.contains(name) }
+        frames.push(move frame)
+    }
+    assert completed.len() == jobs
+    frames
+}
+
+test "active progress refreshes elapsed time while one clone remains" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["one"])?
+        let frames = terminal_frames(home, 80, 1, "CLONE_DELAY=7.5")?
+        let solo = "  0/1 checked · 1 active · one"
+        assert frames.contains(solo)
+        let last_age = 0u64
+        let updates = 0u64
+        for frame in frames {
+            if frame == solo { continue }
+            assert frame.starts_with("$solo (") && frame.ends_with("s)")
+            let age = std.num.parse_u64(frame[solo.len() + 2..frame.len() - 2])?
+            assert age >= 5 && age > last_age
+            last_age = age
+            updates += 1
+        }
+        assert updates >= 2
+    }
+}
+
+test "active progress keeps relative order and removes completed names" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let names: Vec<str> = ["hearth", "skills", "obsidian", "terraform"]
+        seed(home, names)?
+        // The Git fixture holds all four clones until every worker has started.
+        let frames = terminal_frames(home, 100, 4, "LIMIT=4")?
+        let previous: Vec<str> = []
+        let peak = 0u64
+        for frame in frames {
+            let fields = frame.split(" · ")
+            assert fields.len() == 3
+            let current = fields[2].split(", ").map { label => label.split(" (")[0].clone() }
+            let count = current.len()
+            peak = std.num.max(peak, count)
+            let checked = if peak == 4 { 4u64 - count } else { 0 }
+            assert frame.starts_with("  $checked/4 checked · $count active · ")
+            let seen: Set<str> = Set.new()
+            for name in current {
+                assert names.contains(name)
+                assert seen.insert(name.clone())
+            }
+            // A late start event can insert an older worker anywhere in the list.
+            let retained = previous.filter { name => current.contains(name) }
+            assert retained == current.filter { name => previous.contains(name) }
+            previous = current.clone()
+        }
+        assert peak == 4
+        assert previous.len() == 1
+    }
+}
+
+test "active progress fits a narrow terminal" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        let names: Vec<str> = ["hearth", "skills", "garden", "clouds"]
+        seed(home, names)?
+        let frames = terminal_frames(home, 43, 4, "LIMIT=4")?
+        assert frames.any { frame => frame.starts_with("  0/4 checked · 4 active · ") && frame.ends_with(" +3 more") }
     }
 }

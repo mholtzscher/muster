@@ -107,20 +107,61 @@ priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: 
     batch.results.push(move result)
 }
 
-priv enum WorkerEvent { Started, Finished(JobResult) }
+priv enum WorkerEvent {
+    Started { index: u64, start_ns: u64 },
+    Finished { index: u64, job: JobResult },
+}
+
+priv fn terminal_columns() -> u64 needs { std.sys.Tty } {
+    let fd = std.os.from_raw(1)
+    let size = try std.sys.Tty.winsize(fd)
+    let _ = std.os.into_raw(move fd)
+    if size is .Ok(window) { return window.cols.to_u64() }
+    0
+}
+
+priv fn clear_progress(line: str, before: u64, after: u64) needs { std.sys.Stdio } fails { RunError } {
+    if after > 0 && after < before && std.text.str_width(line) > after {
+        stdout("\x1b[J")?
+    } else {
+        stdout("\x1b[2K")?
+    }
+}
+
+priv fn next_event(channel: std.sync.Channel<WorkerEvent>, checked: u64, total: u64, active: Vec<ActiveRepo>)
+    -> WorkerEvent needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    if active.is_empty() {
+        return channel.recv() catch {
+            std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
+        }
+    }
+    loop {
+        let columns = terminal_columns()
+        let line = render_progress(checked, total, active, std.sys.Clock.now(), columns)
+        // Park on the first row before a resize can reflow the line during the wait.
+        stdout("\r$line\r")?
+        let event = channel.recv_timeout(1_000_000_000)
+        clear_progress(line, columns, terminal_columns())?
+        if event is .Err(.Timeout) { continue }
+        let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
+        return move value
+    }
+}
 
 priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, options: Options,
-    checked: u64, total: u64, mut active: u64, progress: bool, color: bool)
-    needs { std.sys.Stdio } fails { RunError } {
+    checked: u64, inventory: Discovery, mut active: Vec<ActiveRepo>, color: bool)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     loop {
-        if progress && active > 0 { stdout("\r${render_progress(checked, total, active)}")? }
-        let event = try channel.recv()
-        if progress && active > 0 { stdout("\r\x1b[2K")? }
-        let .Ok(item) = event else { fail .OutputFailed("completion channel closed") }
+        let item = next_event(channel, checked, inventory.repositories.len(), active)?
         match item {
-            .Started => { active += 1 },
-            .Finished(job) => {
-                active -= 1
+            .Started { index, start_ns } => {
+                let name = inventory.repositories[index].id.name().to_owned()
+                active.push(ActiveRepo { index, start_ns, name })
+                // Concurrent sends can arrive out of timestamp order.
+                active.sort_by_key { repo => repo.start_ns }
+            },
+            .Finished { index, job } => {
+                active.retain { repo => repo.index != index }
                 match job {
                     .Complete(result) => record(mut batch, move result, options.verbose, color)?,
                     .PendingReset { repo, plan } => batch.resets.push(Pending { repo, plan }),
@@ -132,14 +173,14 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, option
 }
 
 priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, progress: bool, color: bool)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let total = inventory.repositories.len()
     if total == 0 { return }
     let max_jobs: u64 = options.jobs
     let limit = std.num.min(total, max_jobs)
     // Reserve both events even if a fork runs inline or output fails before a read.
     let channel = std.sync.Channel.new<WorkerEvent>(2 * limit)
-    let active: u64 = 0
+    let active: Vec<ActiveRepo> = []
     let error: Option<RunError> = .None
     scope {
         let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -148,14 +189,16 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, pro
             while next < total && next - checked < limit {
                 let index = next
                 let task = fork {
-                    let _ = channel.send(.Started)
+                    if progress {
+                        let _ = channel.send(.Started { index, start_ns: std.sys.Clock.now() })
+                    }
                     let job = process_repo(inventory.repositories[index], options, inventory.protocol)
-                    let _ = channel.send(.Finished(job))
+                    let _ = channel.send(.Finished { index, job })
                 }
                 handles.push_linear(move task)
                 next += 1
             }
-            let received = try receive(mut batch, channel, options, checked, total, mut active, progress, color)
+            let received = try receive(mut batch, channel, options, checked, inventory, mut active, color)
             if received is .Err(err) {
                 error = .Some(err)
                 break
@@ -191,7 +234,7 @@ priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
 
 pub fn sync(options: Options) -> Report
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-        std.sys.Clock, std.tasks.Tasks }
+        std.sys.Clock, std.sys.Tty, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
     let inventory = discover(options.target)?
