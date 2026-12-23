@@ -48,3 +48,6 @@ run = [
     { task = "lint" },
     { task = "integration" },
 ]
+
+[settings]
+minimum_release_age = "1h"
