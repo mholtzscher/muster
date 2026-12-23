@@ -227,7 +227,7 @@ test "modes and reporting" {
             let flags = args.clone()
             if verbose { flags.push("--verbose") }
             let out = invoke(home, flags, "", 0)?
-            assert [line.clone() for line in out.lines() if ordered(line, "1 current", "1 archived")].len() > 0
+            assert [line.clone() for line in out.lines() if ordered(line, "1 current", "1 skipped (archived)")].len() > 0
             let _ = seconds(out)?
             for label in ["0 cloned", "0 updated", "0 blocked", "0 failed", "checked"] { assert !out.contains(label) }
             assert words(out).contains("current docs") == verbose
