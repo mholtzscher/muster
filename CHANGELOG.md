@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/mholtzscher/muster/compare/v0.3.0...v0.4.0) (2026-12-23)
+
+
+### Features
+
+* **cli:** print the package version with --version or -V ([#12](https://github.com/mholtzscher/muster/issues/12)) ([d95431c](https://github.com/mholtzscher/muster/commit/d95431ccb4f003743a0956b2b27dce18ba0f249d))
+* **cli:** show progress while discovering repositories ([#9](https://github.com/mholtzscher/muster/issues/9)) ([392f6fb](https://github.com/mholtzscher/muster/commit/392f6fb70e310bce133a5009709f10e0ac4ac4ef))
+
+
+### Bug Fixes
+
+* **report:** show that Muster skipped archived repositories ([#11](https://github.com/mholtzscher/muster/issues/11)) ([c980707](https://github.com/mholtzscher/muster/commit/c98070779b13cbffb223108d3e124eb097a0eebf))
+
 ## [0.3.0](https://github.com/mholtzscher/muster/compare/v0.2.0...v0.3.0) (2026-12-23)
 
 
