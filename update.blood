@@ -3,7 +3,12 @@ namespace muster.git
 priv enum ProbeError { Spawn, Blocked(muster.SafetyReason) }
 
 priv fn probe_error(d: muster.Diagnostic, move reason: muster.SafetyReason) -> ProbeError {
-    if d.failure is .Spawn { .Spawn } else { .Blocked(reason) }
+    if d.failure is .Spawn { return .Spawn }
+    if d.failure is .InvalidOutput {
+        if reason is .IndexFailed { return .Blocked(.InvalidIndexEncoding) }
+        if reason is .TreeFailed { return .Blocked(.InvalidTreeEncoding) }
+    }
+    .Blocked(reason)
 }
 
 priv fn probe_text(repo: LocalClone, args: Vec<str>, move reason: muster.SafetyReason) -> str
@@ -11,10 +16,10 @@ priv fn probe_text(repo: LocalClone, args: Vec<str>, move reason: muster.SafetyR
     muster.checked_text(.Git, args, repo.path) catch { d => fail probe_error(d, move reason) }
 }
 
-priv fn require_disabled(repo: LocalClone, key: str, move enabled: muster.SafetyReason) -> ()
+priv fn require_disabled(repo: LocalClone, setting: muster.CheckoutSetting) -> ()
     needs { std.sys.Process } fails { ProbeError } {
-    let args: Vec<str> = ["config", "--bool", "--default=false", "--get", key.clone()]
-    if probe_text(repo, args, .ConfigFailed(key.clone()))? != "false\n" { fail .Blocked(enabled) }
+    let args: Vec<str> = ["config", "--bool", "--default=false", "--get", setting.key()]
+    if probe_text(repo, args, .ConfigFailed(setting))? != "false\n" { fail .Blocked(.SettingEnabled(setting)) }
 }
 
 priv fn update_layout(repo: LocalClone, prepared: bool) -> ()
@@ -38,8 +43,8 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> ()
     if names.contains("MERGE_MSG") { fail .Blocked(.MergeMessage) }
     if names.contains("index.lock") { fail .Blocked(.IndexLock) }
     if !prepared && names.contains("HEAD.lock") { fail .Blocked(.HeadLock) }
-    require_disabled(repo, "core.sparseCheckout", .SparseCheckout)?
-    require_disabled(repo, "core.ignoreCase", .IgnoreCase)?
+    require_disabled(repo, .SparseCheckout)?
+    require_disabled(repo, .IgnoreCase)?
     let index = probe_text(repo, ["ls-files", "-v", "--stage", "-z"], .IndexFailed)?
     for record in index.split("\0") {
         if record.is_empty() { continue }

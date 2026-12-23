@@ -76,6 +76,16 @@ pub enum Relation {
     Diverged { ahead: CommitCount, behind: CommitCount },
 }
 
+@derive(Copy)
+pub enum CheckoutSetting { SparseCheckout, IgnoreCase }
+
+pub fn CheckoutSetting.key(setting: CheckoutSetting) -> str {
+    match setting {
+        .SparseCheckout => "core.sparseCheckout",
+        .IgnoreCase => "core.ignoreCase",
+    }
+}
+
 pub enum SafetyReason {
     IdentityChanged,
     GitDirFailed,
@@ -91,13 +101,14 @@ pub enum SafetyReason {
     Sequencer,
     IndexLock,
     HeadLock,
-    SparseCheckout,
-    IgnoreCase,
-    ConfigFailed(str),
+    SettingEnabled(CheckoutSetting),
+    ConfigFailed(CheckoutSetting),
     IndexFailed,
+    InvalidIndexEncoding,
     UnsupportedIndex,
     Submodule(str),
     TreeFailed,
+    InvalidTreeEncoding,
     MalformedTree,
     UnsupportedTree(str),
     ListingFailed,

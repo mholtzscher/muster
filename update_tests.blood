@@ -206,7 +206,7 @@ test "update reports the first blocker before probing the target" {
         plan.target_commit = CommitId { value: "missing-target" }
         assert overwrite_safety(repo, plan)? is .Indeterminate(.TreeFailed)
         update_git(repo.path, ["config", "core.ignoreCase", "true"])?
-        assert overwrite_safety(repo, plan)? is .Indeterminate(.IgnoreCase)
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.SettingEnabled(.IgnoreCase))
         std.sys.write_text(tmp.join(".git/index.lock")?, "")?
         assert overwrite_safety(repo, plan)? is .Indeterminate(.IndexLock)
         std.sys.Fs.rename(tmp.join(".git/index.lock")?, tmp.join(".git/MERGE_HEAD")?)?
@@ -246,9 +246,40 @@ test "config checks distinguish enabled settings from invalid values" {
         let repo = update_fixture(tmp.path())?
         let plan = update_fixture_plan(repo.path)?
         update_git(repo.path, ["config", "core.sparseCheckout", "true"])?
-        assert overwrite_safety(repo, plan)? is .Indeterminate(.SparseCheckout)
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.SettingEnabled(.SparseCheckout))
+        update_git(repo.path, ["config", "core.sparseCheckout", "false"])?
         update_git(repo.path, ["config", "core.ignoreCase", "private-invalid-value"])?
-        let result = try require_disabled(repo, "core.ignoreCase", .IgnoreCase)
-        assert result is .Err(.Blocked(.ConfigFailed("core.ignoreCase")))
+        let result = try overwrite_safety(repo, plan)
+        assert result is .Err(.InspectFailed(muster.Diagnostic { failure: .Terminated(_), .. }))
+    }
+}
+
+test "overwrite safety distinguishes non-UTF-8 index and target paths" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        // Git decodes the quoted octal escape into a raw filename byte.
+        let patch = "diff --git \"a/bad\\377\" \"b/bad\\377\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/bad\\377\"\n@@ -0,0 +1 @@\n+content\n"
+        std.sys.write_text(tmp.join(".git/path.patch")?, patch)?
+        update_git(repo.path, ["apply", "--cached", ".git/path.patch"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.InvalidIndexEncoding)
+        let tree = update_git(repo.path, ["write-tree"])?
+        plan.target_commit = CommitId { value: update_git(repo.path, ["commit-tree", tree, "-m", "target"])? }
+        update_git(repo.path, ["read-tree", "HEAD"])?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.InvalidTreeEncoding)
+    }
+}
+
+test "overwrite safety rejects invalid sparse checkout config" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.sparseCheckout", "private-invalid-value"])?
+        let result = try overwrite_safety(repo, plan)
+        assert result is .Err(.InspectFailed(muster.Diagnostic { failure: .Terminated(_), .. }))
     }
 }

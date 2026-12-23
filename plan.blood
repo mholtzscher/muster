@@ -60,7 +60,7 @@ pub fn decide_update(
 
 pub fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action {
     match action {
-        .FastForward(_) | .Reset(_) => match safety {
+        .FastForward(_) | .Reset(_) => match move safety {
             .Safe => action,
             .Collision(paths) => .Block(.FileCollision(paths)),
             .Indeterminate(reason) => .Block(.IndeterminateSafety(reason)),
