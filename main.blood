@@ -1,6 +1,6 @@
 namespace reposync
 
-priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, Publisher, std.sys.Stdio, std.sys.Env,
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
     std.sys.Clock, std.tasks.Tasks } fails { RunError } {
     let args = std.os.args_bytes()
     let options = parse(args) catch {
@@ -23,7 +23,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, Publisher, std.sys.Stdi
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         match (try run()) {
             .Ok(code) => code,
             .Err(err) => {

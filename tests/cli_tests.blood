@@ -247,7 +247,6 @@ test "concurrent jobs respect the limit and stream results" {
         defer tmp.close() ?? ()
         let home = tmp.path()
         let root = "$home/work"
-        setup(home, ["docs"])?
         let names: Vec<str> = []
         for i in 0..17 { names.push(if i < 10 { "r0$i" } else { "r$i" }) }
         seed(home, names)?
@@ -331,12 +330,15 @@ test "terminal progress and color" {
             assert summary[1].contains("Completed in")
             let progress = false
             for line in summary[0].split("\n") {
-                if (line.contains("0/2 checked") || line.contains("1/2 checked")) &&
-                    (line.contains("1 active") || line.contains("2 active")) { progress = true }
                 for n in 3..10 { assert !line.contains("$n active") }
                 // Replay carriage returns and erase-line controls.
                 let visible = ""
                 for part in line.split("\r") {
+                    for checked in ["0/2 checked", "1/2 checked"] {
+                        if ordered(part, checked, "1 active") || ordered(part, checked, "2 active") {
+                            progress = true
+                        }
+                    }
                     let clean = part.replace("\x1b[K", "").replace("\x1b[0K", "").replace("\x1b[2K", "")
                     if clean != part || clean.len() >= visible.len() {
                         visible = clean.clone()

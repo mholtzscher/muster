@@ -131,7 +131,6 @@ pub enum BlockReason {
     Diverged { ahead: u64, behind: u64 },
     FileCollision(Vec<str>),
     IndeterminateSafety,
-    PublicationUnsupported,
     StalePlan,
 }
 
@@ -197,6 +196,3 @@ pub struct Report {
     pub results: Vec<RepoResult>,
     pub elapsed_ns: u64,
 }
-
-@derive(Copy)
-pub enum Publication { Published, Occupied, Unsupported }

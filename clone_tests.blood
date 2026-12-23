@@ -33,25 +33,82 @@ test "prepare root creates only discovered parents and rejects links" {
     }
 }
 
-test "staging ignores remnants and rejects a replaced directory" {
+test "exclusive reservation rejects even an empty destination" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
-        let first = reserve_stage(tmp.path())?
-        let next = reserve_stage(tmp.path())?
-        assert first != next
-        let path = tmp.join(next)?
+        let path = tmp.join("project")?
+        assert reserve_destination(path)?
+        let original = std.sys.Fs.lstat(path)?
+        assert (original.mode & 0o777) == 0o700
+        assert clone_repo(clone_fixture()?, path, .Https)? is .Blocked(.StalePlan)
+        assert std.sys.Fs.lstat(path)?.file_id() == original.file_id()
+        assert std.sys.Fs.list(path)?.is_empty()
+    }
+}
+
+test "reservation preserves files and dangling links" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let path = tmp.join("project")?
+        let target = tmp.join("target")?
+        std.sys.write_text(path, "mine")?
+        assert clone_repo(clone_fixture()?, path, .Ssh)? is .Blocked(.StalePlan)
+        assert std.sys.Fs.read_text(path)? == "mine"
+        std.sys.Fs.rename(path, tmp.join("saved")?)?
+        std.sys.Fs.symlink(target, path)?
+        assert clone_repo(clone_fixture()?, path, .Ssh)? is .Blocked(.StalePlan)
+        assert std.sys.Fs.read_link(path)? == target
+        assert !std.sys.Fs.exists(target)?
+    }
+}
+
+test "verification rejects a replaced parent even with the original destination" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let parent = tmp.join("Owner")?
+        let moved = tmp.join("old")?
+        let path = std.path.join(parent, "project")
+        std.sys.Fs.create_dir(parent)?
+        let parent_fd = std.sys.Fs.open(parent, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move parent_fd)
+        assert reserve_destination(path)?
         let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
+        verify_destination(parent, parent_fd, path, fd)?
+        std.sys.Fs.rename(parent, moved)?
+        std.sys.Fs.create_dir(parent)?
+        std.sys.Fs.rename(std.path.join(moved, "project"), path)?
         assert pinned_directory(path, fd)?
-        std.sys.Fs.rename(path, tmp.join("moved")?)?
+        assert (try verify_destination(parent, parent_fd, path, fd)).is_err()
+    }
+}
+
+test "pre-clone verification rejects replacement and a link back to the reserved directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let path = tmp.join("project")?
+        let moved = tmp.join("moved")?
+        let parent_fd = std.sys.Fs.open(tmp.path(), .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move parent_fd)
+        assert reserve_destination(path)?
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        verify_destination(tmp.path(), parent_fd, path, fd)?
+        std.sys.Fs.rename(path, moved)?
+        std.sys.Fs.symlink(moved, path)?
+        assert (try verify_destination(tmp.path(), parent_fd, path, fd)) is .Err(.FilesystemFailed(_))
+        std.sys.Fs.rename(path, tmp.join("alias")?)?
         std.sys.Fs.create_dir(path)?
-        assert !pinned_directory(path, fd)?
+        assert (try verify_destination(tmp.path(), parent_fd, path, fd)) is .Err(.FilesystemFailed(_))
     }
 }
 
 test "clone refuses an unsafe parent before running Git" {
-    provide { std.sys.Host, reposync.Publisher } {
+    provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close_quiet()
         let alias = tmp.join("Owner")?

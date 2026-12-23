@@ -15,7 +15,7 @@ priv fn archived_options(jobs: u64) -> Options {
 }
 
 test "sliding window collects each excluded archive once" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
             let inventory = archived_inventory()?
             let limits: Vec<u64> = [1, 4, 8]
@@ -35,7 +35,7 @@ test "sliding window collects each excluded archive once" {
 }
 
 test "coordinator stops and joins outstanding jobs after output failure" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe } {
             let inventory = archived_inventory()?
             let batch = Batch { results: [], resets: [] }
@@ -47,7 +47,7 @@ test "coordinator stops and joins outstanding jobs after output failure" {
 }
 
 test "progress reflects starts before the first completion" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Publisher } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture } {
             let inventory = archived_inventory()?
             let batch = Batch { results: [], resets: [] }

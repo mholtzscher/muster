@@ -12,7 +12,7 @@ priv fn applied(move result: ApplyResult, move success: Outcome) -> Outcome {
 }
 
 priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
-    needs { std.sys.Fs, std.sys.Process, Publisher } fails { RepoError } {
+    needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
     if repo.archived && !options.include_archived {
         return complete(repo, .Skipped(.Archived))
     }
@@ -62,7 +62,7 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
 }
 
 pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
-    needs { std.sys.Fs, std.sys.Process, Publisher } {
+    needs { std.sys.Fs, std.sys.Process } {
     match (try run_repo(repo, options, protocol)) {
         .Ok(job) => job,
         .Err(err) => complete(repo, .Failed(err)),
@@ -132,7 +132,7 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, option
 }
 
 priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, progress: bool, color: bool)
-    needs { std.sys.Fs, std.sys.Process, Publisher, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
     let total = inventory.repositories.len()
     if total == 0 { return }
     let limit = std.num.min(total, options.jobs)
@@ -189,7 +189,7 @@ priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
 }
 
 pub fn sync(options: Options) -> Report
-    needs { std.sys.Fs, std.sys.Process, Publisher, std.sys.Stdio, std.sys.Env,
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
         std.sys.Clock, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()

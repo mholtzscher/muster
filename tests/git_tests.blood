@@ -46,7 +46,7 @@ priv fn read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std
 
 priv fn run(cmd: std.sys.Command, code: u8 = 0) -> str
     needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    let result = std.sys.run_batch([cmd.clone()], 1)?[0]
+    let result = std.sys.Process.run_status(cmd)?
     if result.status != .Code(code) {
         std.r#test.fail_msg("${cmd.program} ${cmd.args}: expected $code, got ${result.status}: ${result.stdout}${result.stderr}")
     }
@@ -179,7 +179,7 @@ priv fn Fixture.sync(f: Fixture, flags: Vec<str> = [], code: u8 = 0, extra: Vec<
     } else {
         cmd.stderr = .File { path: "$h/stderr" }
     }
-    let result = std.sys.run_batch([move cmd], 1)?[0]
+    let result = std.sys.Process.run_status(cmd)?
     let errors = if broken { result.stderr.clone() } else { read("$h/stderr")? }
     let output = "${result.stdout}$errors"
     if result.status != .Code(code) {
@@ -246,7 +246,7 @@ priv fn Fixture.matches(f: Fixture, text: str, pattern: str, expected: bool = tr
 
 priv fn Fixture.no_updates(f: Fixture)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    f.matches(f.log()?, r"\b(clone|fetch|reset)\b", false)?
+    f.matches(f.log()?, r"(^|[^[:alnum:]_])(clone|fetch|reset)([^[:alnum:]_]|$)", false)?
     assert !std.sys.Fs.exists(f.owner)?
 }
 
@@ -275,7 +275,7 @@ priv fn Fixture.forged(mut f: Fixture, kind: str)
     }
     assert f.git(path, ["merge-base", local.clone(), remote.clone()])? == local
     let before = f.state(path)?
-    f.matches(f.sync([], 1)?, "blocked\\s+$kind\\b")?
+    f.matches(f.sync([], 1)?, "blocked[[:space:]]+$kind([^[:alnum:]_]|$)")?
     assert f.state(path)? == before
 }
 
@@ -353,7 +353,7 @@ test "replaced checkout" {
         let before = f.state(victim)?
         f.os("cp", ["-a", victim.clone(), "replacement"])?
         let out = f.sync(["--force-update", "--jobs", "1"], 1, ["INJECT=swap", "VICTIM=$victim"])?
-        f.matches(out, r"blocked\s+beta\b.*stale")?
+        f.matches(out, r"blocked[[:space:]]+beta([^[:alnum:]_]|$).*stale")?
         assert f.state("${f.home}/original")? == before
         assert f.state(victim)? == before
         assert f.head(paths[0])? == f.head(f.seed)?
@@ -373,7 +373,7 @@ test "reset order" {
         let names = ["alpha", "beta"]
         for i in 0..2 {
             let name = names[i]
-            f.matches(preview, "^\\s*$name\\s+main\\s+${old[i][0..7]}[a-f0-9]*\\s+->\\s+${target[0..7]}[a-f0-9]*\\s+1 local commit\\b")?
+            f.matches(preview, "^[[:space:]]*$name[[:space:]]+main[[:space:]]+${old[i][0..7]}[a-f0-9]*[[:space:]]+->[[:space:]]+${target[0..7]}[a-f0-9]*[[:space:]]+1 local commit([^[:alnum:]_]|$)")?
             assert f.head(paths[i])? == target
         }
     }
@@ -462,7 +462,7 @@ test "discovery" {
     }
 }
 
-test "resume and publication" {
+test "interrupted clone and replaced destination" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("reposync-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
@@ -471,8 +471,16 @@ test "resume and publication" {
         f.sync()?
         let before = f.state(done)?
         let new = f.add("new")?
-        f.sync([], 1, ["INJECT=interrupt"])?
-        assert !std.sys.Fs.exists(new)?
+        let interrupted = f.sync([], 1, ["INJECT=interrupt"])?
+        f.matches(interrupted, r"failed[[:space:]]+new([^[:alnum:]_]|$)")?
+        assert read("$new/partial")? == "unfinished"
+        let partial = std.sys.Fs.lstat(new)?.inode
+        let retry = f.sync([], 1)?
+        f.matches(retry, r"blocked[[:space:]]+new([^[:alnum:]_]|$)")?
+        assert !f.log()?.contains("clone ")
+        assert std.sys.Fs.lstat(new)?.inode == partial
+        assert read("$new/partial")? == "unfinished"
+        f.os("mv", [new.clone(), "incomplete"])?
         let orphan = "${f.owner}/.reposync-abandoned"
         std.sys.Fs.make_dir_all(orphan)?
         write("$orphan/keep", "mine")?
@@ -482,12 +490,16 @@ test "resume and publication" {
         f.sync()?
         assert f.state(done)? == before
         assert f.state(new)? == published
+        assert read("${f.home}/incomplete/partial")? == "unfinished"
         assert read("$orphan/keep")? == "mine"
         let race = f.add("race")?
-        f.sync([], 1, ["INJECT=race", "FINAL=$race"])?
+        let replaced = f.sync([], 1, ["INJECT=race", "FINAL=$race"])?
+        f.matches(replaced, r"failed[[:space:]]+race([^[:alnum:]_]|$)")?
         let inode = std.sys.Fs.lstat(race)?.inode
         assert read("${f.home}/inode")?.trim().starts_with("$inode ")
-        assert std.sys.Fs.list(race)?.is_empty()
+        assert std.sys.Fs.list(race)?.len() == 1
+        assert read("$race/keep")? == "mine"
+        assert f.head("${f.home}/reserved")? == f.head(f.seed)?
     }
 }
 
@@ -517,9 +529,9 @@ test "identity" {
         let before = f.states(paths)?
         let out = f.sync(["--clone-only"], 1)?
         for name in ["host", "owner", "absent", "multi", "nested", "link"] {
-            f.matches(out, "blocked\\s+$name\\b")?
+            f.matches(out, "blocked[[:space:]]+$name([^[:alnum:]_]|$)")?
         }
-        f.matches(out, r"skipped\s+valid\b")?
+        f.matches(out, r"skipped[[:space:]]+valid([^[:alnum:]_]|$)")?
         assert std.sys.Fs.lstat(link)?.kind == .Symlink
         assert std.sys.Fs.list(nested)?.is_empty()
         assert f.states(paths)? == before
@@ -604,10 +616,10 @@ test "checkout guards" {
             let flags: Vec<str> = if force { ["--force-update"] } else { [] }
             let out = f.sync(flags, 1)?
             for name in names {
-                f.matches(out, "blocked\\s+$name\\b")?
+                f.matches(out, "blocked[[:space:]]+$name([^[:alnum:]_]|$)")?
             }
-            f.matches(out, r"feature\b.*work.*main")?
-            f.matches(out, r"renamed\b.*main.*trunk")?
+            f.matches(out, r"feature([^[:alnum:]_]|$).*work.*main")?
+            f.matches(out, r"renamed([^[:alnum:]_]|$).*main.*trunk")?
             assert f.states(paths)? == before
         }
     }
@@ -636,9 +648,9 @@ test "history and failed fetch" {
         let paths: Vec<str> = [ahead.clone(), rewritten.clone(), stale.clone()]
         let before = f.states(paths)?
         let out = f.sync([], 1)?
-        f.matches(out, r"blocked\s+ahead\b.*\b1\b")?
-        f.matches(out, r"blocked\s+rewritten\b.*\b1\b.*\b2\b")?
-        f.matches(out, r"failed\s+stale\b")?
+        f.matches(out, r"blocked[[:space:]]+ahead[^[:alnum:]_](.*[^[:alnum:]_])?1([^[:alnum:]_]|$)")?
+        f.matches(out, r"blocked[[:space:]]+rewritten[^[:alnum:]_](.*[^[:alnum:]_])?1[^[:alnum:]_](.*[^[:alnum:]_])?2([^[:alnum:]_]|$)")?
+        f.matches(out, r"failed[[:space:]]+stale([^[:alnum:]_]|$)")?
         assert f.states(paths)? == before
         f.sync(["--force-update"], 1)?
         assert f.state(stale)? == before[2]
@@ -729,7 +741,7 @@ test "collisions" {
             let before = f.states(blocked)?
             let out = f.sync(flags, 1)?
             for i in 1..kinds.len() {
-                f.matches(out, "blocked\\s+${kinds[i]}$suffix\\b")?
+                f.matches(out, "blocked[[:space:]]+${kinds[i]}$suffix([^[:alnum:]_]|$)")?
             }
             assert f.states(blocked)? == before
             assert !std.sys.Fs.exists("${f.home}/leaf")?

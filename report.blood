@@ -82,10 +82,12 @@ pub fn render_run_error(err: RunError) -> str {
     "error: $cause"
 }
 
+pub const CLONE_RETRY_HINT: str = "; inspect destination before retrying"
+
 priv fn failure_text(err: RepoError) -> str {
     match err {
         .InspectFailed(d) => "inspection failed (${diagnostic(d)})",
-        .CloneFailed(d) => "clone failed (${diagnostic(d)})",
+        .CloneFailed(d) => "clone failed (${diagnostic(d)})${CLONE_RETRY_HINT}",
         .FetchFailed(d) => "fetch failed (${diagnostic(d)})",
         .CompareFailed(d) => "comparison failed (${diagnostic(d)})",
         .FastForwardFailed(d) => "fast-forward failed (${diagnostic(d)}); inspect index and worktree before retrying",
@@ -117,7 +119,6 @@ priv fn blocked_text(reason: BlockReason) -> str {
         .Diverged { ahead, behind } => "$ahead local ${commits(ahead)}, $behind remote ${commits(behind)}",
         .FileCollision(paths) => "would overwrite ${visible(paths[0])}",
         .IndeterminateSafety => "cannot verify file safety",
-        .PublicationUnsupported => "atomic clone publication unsupported",
         .StalePlan => "stale plan; rerun to recheck",
     }
 }

@@ -19,11 +19,15 @@ if [ "$WATCH" = 1 ]; then
 fi
 case " $* " in
   *" clone "*)
-    "$REAL" "$@" || exit $?
     case "$INJECT" in
-      interrupt) exit 7 ;;
-      race) mkdir "$FINAL" && ls -di "$FINAL" > "$HOME/inode" ;;
+      interrupt)
+        printf 'unfinished' > partial || exit 8
+        exit 7 ;;
+      race)
+        # Git inherits the reserved directory as cwd even after it moves.
+        mv "$FINAL" "$HOME/reserved" && mkdir "$FINAL" &&
+            printf 'mine' > "$FINAL/keep" &&
+            ls -di "$FINAL" > "$HOME/inode" || exit 8 ;;
     esac
-    exit 0 ;;
 esac
 exec "$REAL" "$@"
