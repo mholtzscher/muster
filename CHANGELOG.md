@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/mholtzscher/reposync/compare/v0.1.0...v0.2.0) (2026-12-23)
+
+
+### Features
+
+* **cli:** show active repositories and elapsed time during sync ([#4](https://github.com/mholtzscher/reposync/issues/4)) ([4c578fd](https://github.com/mholtzscher/reposync/commit/4c578fd3299a455d7a3d853e8df580ea35c979db))
+
 ## 0.1.0 (2026-12-23)
 
 
