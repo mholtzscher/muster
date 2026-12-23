@@ -133,23 +133,23 @@ priv struct ProgressLine {
     columns: u64,
 }
 
-priv fn draw_progress(phase: Progress, active: Vec<ActiveRepo>) -> ProgressLine
+priv fn draw_progress(phase: Progress) -> ProgressLine
     needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     let columns = terminal_columns()
-    let text = render_progress(phase, active, std.sys.Clock.now(), columns)
+    let text = render_progress(phase, std.sys.Clock.now(), columns)
     // Park on the first row before a resize can reflow the line during the wait.
     stdout("\r$text\r")?
     ProgressLine { text, columns }
 }
 
-priv fn wait_progress<T>(channel: std.sync.Channel<T>, phase: Progress, active: Vec<ActiveRepo>,
+priv fn wait_progress<T>(channel: std.sync.Channel<T>, phase: Progress,
     move initial: ProgressLine) -> T needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     let line = move initial
     loop {
         let event = channel.recv_timeout(1_000_000_000)
         clear_progress(line.text, line.columns, terminal_columns())?
         if event is .Err(.Timeout) {
-            line = draw_progress(phase, active)?
+            line = draw_progress(phase)?
             continue
         }
         let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
@@ -163,24 +163,24 @@ priv fn show_discovery_progress(progress: bool, login: str) -> bool {
 
 priv fn discover_with_progress(target: Target, login: str) -> Discovery
     needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
-    let active: Vec<ActiveRepo> = [ActiveRepo { index: 0, name: login.clone(), start_ns: std.sys.Clock.now() }]
-    let line = draw_progress(.Discovering, active)?
+    let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
+    let line = draw_progress(phase)?
     let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
     let received = scope {
         let worker = fork {
             let result = try discover(target)
             let _ = channel.send(move result)
         }
-        let event = try wait_progress(channel, .Discovering, active, move line)
+        let event = try wait_progress(channel, phase, move line)
         std.tasks.Task.join_ok(move worker)
         move event
     }
     std.sync.Channel.close(channel)
     std.sync.Channel.release(move channel)
-    match received {
-        .Ok(.Ok(inventory)) => inventory,
-        .Ok(.Err(err)) => fail err,
-        .Err(err) => fail err,
+    match move received {
+        .Ok(.Ok(inventory)) => move inventory,
+        .Ok(.Err(err)) => fail move err,
+        .Err(err) => fail move err,
     }
 }
 
@@ -191,9 +191,9 @@ priv fn next_event(channel: std.sync.Channel<WorkerEvent>, checked: u64, total: 
             std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
         }
     }
-    let phase = Progress.Checking { checked, total }
-    let line = draw_progress(phase, active)?
-    wait_progress(channel, phase, active, move line)?
+    let phase = Progress.Checking { checked, total, active: active.view_of() }
+    let line = draw_progress(phase)?
+    wait_progress(channel, phase, move line)?
 }
 
 priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, options: Options,

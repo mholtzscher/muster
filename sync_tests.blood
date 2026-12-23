@@ -156,11 +156,11 @@ test "discovery reports output failure when the initial progress write fails" {
 
 test "discovery clears its line before returning an error" {
     provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
-        let active: Vec<ActiveRepo> = [ActiveRepo { index: 0, name: "owner", start_ns: std.sys.Clock.now() }]
-        let line = draw_progress(.Discovering, active)?
+        let phase = Progress.Discovering { login: "owner", start_ns: std.sys.Clock.now() }
+        let line = draw_progress(phase)?
         let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
         let _ = channel.send(.Err(.MissingTool(.Gh)))
-        let received = try wait_progress(channel, .Discovering, active, move line)
+        let received = try wait_progress(channel, phase, move line)
         std.sync.Channel.close(channel)
         std.sync.Channel.release(move channel)
         assert received is .Ok(.Err(.MissingTool(.Gh)))
