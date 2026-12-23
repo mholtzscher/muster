@@ -4,7 +4,7 @@
       "release-type": "simple",
       "initial-version": "0.1.0",
       "bump-minor-pre-major": true,
-      "extra-files": ["package.blood"]
+      "extra-files": ["package.blood", "cli.blood"]
     }
   }
 }
