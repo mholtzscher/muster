@@ -178,20 +178,32 @@ priv fn more_label(count: u64) -> str {
     " +$count more"
 }
 
-priv fn render_progress(checked: u64, total: u64, active: Vec<ActiveRepo>, now_ns: u64, columns: u64) -> str {
+@derive(Copy)
+priv enum Progress {
+    Discovering,
+    Checking { checked: u64, total: u64 },
+}
+
+priv fn render_progress(phase: Progress, active: Vec<ActiveRepo>, now_ns: u64, columns: u64) -> str {
     let width = if columns == 0 { 79 } else { columns - 1 }
     let count = active.len()
-    let ratio = "$checked/$total"
-    let base = "  $ratio checked · $count active"
+    let compact = match phase {
+        .Discovering => "discovering",
+        .Checking { checked, total } => "$checked/$total",
+    }
+    let base = match phase {
+        .Discovering => "  discovering repositories",
+        .Checking { .. } => "  $compact checked · $count active",
+    }
     let used = std.text.str_width(base)
     if used > width {
-        if ratio.len() <= width { return ratio }
+        if compact.len() <= width { return compact }
         return ""
     }
     let line = base.clone()
     let best_end = base.len()
     let best_suffix = ""
-    let omitted = more_label(count)
+    let omitted = if phase is .Discovering { "" } else { more_label(count) }
     if used + omitted.len() <= width { best_suffix = move omitted }
     // Validated repository names are ASCII; separators use display columns.
     for i in 0..count {

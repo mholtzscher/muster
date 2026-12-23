@@ -137,3 +137,33 @@ test "failed live progress write joins outstanding workers" {
         }
     }
 }
+
+test "discovery progress requires an enabled terminal and a valid login" {
+    assert show_discovery_progress(true, "anomalyco")
+    assert !show_discovery_progress(false, "anomalyco")
+    assert !show_discovery_progress(true, "anomalý")
+    assert !show_discovery_progress(true, "owner\x1b[2K")
+}
+
+test "discovery reports output failure when the initial progress write fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
+            let result = try discover_with_progress(.User("owner"), "owner")
+            assert result is .Err(.OutputFailed(_))
+        }
+    }
+}
+
+test "discovery clears its line before returning an error" {
+    provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
+        let active: Vec<ActiveRepo> = [ActiveRepo { index: 0, name: "owner", start_ns: std.sys.Clock.now() }]
+        let line = draw_progress(.Discovering, active)?
+        let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
+        let _ = channel.send(.Err(.MissingTool(.Gh)))
+        let received = try wait_progress(channel, .Discovering, active, move line)
+        std.sync.Channel.close(channel)
+        std.sync.Channel.release(move channel)
+        assert received is .Ok(.Err(.MissingTool(.Gh)))
+        assert std.sys.Stdio.Capture.stdout_text()? == "\r  discovering repositories · owner\r\x1b[2K"
+    }
+}

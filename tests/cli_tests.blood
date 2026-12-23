@@ -216,6 +216,7 @@ test "modes and reporting" {
         let first_args = args.clone()
         first_args.push("--clone-only")
         let first = invoke(home, first_args, "DELAY=0.35", 0)?
+        assert !first.contains("discovering repositories")
         assert seconds(first)? >= 0.3
         let lines = [words(line) for line in first.lines()]
         assert lines.contains("cloned docs")
@@ -358,15 +359,40 @@ test "terminal progress and color" {
     }
 }
 
-priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
+priv fn terminal_output(home: str, command: str, extra: str) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let command = "${tool("stty")} cols $cols && exec \"$$MUSTER_BIN\" org team --jobs $jobs"
     let args: Vec<str> = if run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin" {
         ["-q", "/dev/null", "/bin/sh", "-c", command.clone()]
     } else {
         ["-qec", command.clone(), "/dev/null"]
     }
-    let out = strip_color(run(home, tool("script"), args, extra, 0)?)
+    strip_color(run(home, tool("script"), args, extra, 0)?)
+}
+
+test "terminal discovery clears the target before the header or error" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        setup(home, [])?
+        let command = "${tool("stty")} cols 80 && \"$$MUSTER_BIN\""
+        let label = "  discovering repositories · anomalyco"
+        let out = terminal_output(home, "$command org anomalyco", "DELAY=6.25")?
+        assert out.starts_with("\r$label\r")
+        assert ordered(out, "\r$label (5s)\r", "\x1b[2Kanomalyco · 0 repositories · 4 jobs")
+        assert out.contains("No repositories found")
+
+        let err = terminal_output(home, "$command user anomalyco; test $$? -eq 2", "FAULT=exit")?
+        assert err.starts_with("\r$label\r")
+        assert err.contains("\r\x1b[2Kerror: repository discovery failed")
+        assert !err.contains("Completed in")
+    }
+}
+
+priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let command = "${tool("stty")} cols $cols && exec \"$$MUSTER_BIN\" org team --jobs $jobs"
+    let out = terminal_output(home, command, extra)?
     assert out.contains("Completed in")
     let frames: Vec<str> = []
     let completed: Vec<str> = []

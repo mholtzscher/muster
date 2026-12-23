@@ -128,6 +128,62 @@ priv fn clear_progress(line: str, before: u64, after: u64) needs { std.sys.Stdio
     }
 }
 
+priv struct ProgressLine {
+    text: str,
+    columns: u64,
+}
+
+priv fn draw_progress(phase: Progress, active: Vec<ActiveRepo>) -> ProgressLine
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    let columns = terminal_columns()
+    let text = render_progress(phase, active, std.sys.Clock.now(), columns)
+    // Park on the first row before a resize can reflow the line during the wait.
+    stdout("\r$text\r")?
+    ProgressLine { text, columns }
+}
+
+priv fn wait_progress<T>(channel: std.sync.Channel<T>, phase: Progress, active: Vec<ActiveRepo>,
+    move initial: ProgressLine) -> T needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    let line = move initial
+    loop {
+        let event = channel.recv_timeout(1_000_000_000)
+        clear_progress(line.text, line.columns, terminal_columns())?
+        if event is .Err(.Timeout) {
+            line = draw_progress(phase, active)?
+            continue
+        }
+        let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
+        return move value
+    }
+}
+
+priv fn show_discovery_progress(progress: bool, login: str) -> bool {
+    progress && muster.identity.valid_owner(login)
+}
+
+priv fn discover_with_progress(target: Target, login: str) -> Discovery
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
+    let active: Vec<ActiveRepo> = [ActiveRepo { index: 0, name: login.clone(), start_ns: std.sys.Clock.now() }]
+    let line = draw_progress(.Discovering, active)?
+    let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
+    let received = scope {
+        let worker = fork {
+            let result = try discover(target)
+            let _ = channel.send(move result)
+        }
+        let event = try wait_progress(channel, .Discovering, active, move line)
+        std.tasks.Task.join_ok(move worker)
+        move event
+    }
+    std.sync.Channel.close(channel)
+    std.sync.Channel.release(move channel)
+    match received {
+        .Ok(.Ok(inventory)) => inventory,
+        .Ok(.Err(err)) => fail err,
+        .Err(err) => fail err,
+    }
+}
+
 priv fn next_event(channel: std.sync.Channel<WorkerEvent>, checked: u64, total: u64, active: Vec<ActiveRepo>)
     -> WorkerEvent needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     if active.is_empty() {
@@ -135,17 +191,9 @@ priv fn next_event(channel: std.sync.Channel<WorkerEvent>, checked: u64, total: 
             std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
         }
     }
-    loop {
-        let columns = terminal_columns()
-        let line = render_progress(checked, total, active, std.sys.Clock.now(), columns)
-        // Park on the first row before a resize can reflow the line during the wait.
-        stdout("\r$line\r")?
-        let event = channel.recv_timeout(1_000_000_000)
-        clear_progress(line, columns, terminal_columns())?
-        if event is .Err(.Timeout) { continue }
-        let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
-        return move value
-    }
+    let phase = Progress.Checking { checked, total }
+    let line = draw_progress(phase, active)?
+    wait_progress(channel, phase, active, move line)?
 }
 
 priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, options: Options,
@@ -237,18 +285,23 @@ pub fn sync(options: Options) -> Report
         std.sys.Clock, std.sys.Tty, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
-    let inventory = discover(options.target)?
+    let term = std.sys.Env.var("TERM") ?? ""
+    let progress = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !term.is_empty() && term != "dumb"
+    let login = match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+    let inventory = if show_discovery_progress(progress, login) {
+        discover_with_progress(options.target, login)?
+    } else {
+        discover(options.target)?
+    }
     muster.git.prepare_root(options.directory, inventory.repositories)?
     let total = inventory.repositories.len()
     let owner = if total > 0 { inventory.repositories[0].id.owner().to_owned() } else {
-        match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+        login
     }
     let repos = if total == 1 { "repository" } else { "repositories" }
     let count: u64 = options.jobs
     let jobs = if count == 1 { "job" } else { "jobs" }
     stdout("$owner · $total $repos · $count $jobs\n\n")?
-    let term = std.sys.Env.var("TERM") ?? ""
-    let progress = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !term.is_empty() && term != "dumb"
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, inventory, options, progress, color)?
