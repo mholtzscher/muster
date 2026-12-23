@@ -1,0 +1,100 @@
+namespace muster
+
+test "progress ages each worker independently at whole seconds" {
+    let active: Vec<ActiveRepo> = [
+        ActiveRepo { index: 1, name: "obsidian", start_ns: 0 },
+        ActiveRepo { index: 0, name: "skills", start_ns: 27_000_000_001 },
+    ]
+    let phase = Progress.Checking { checked: 62, total: 64, active: active.view_of() }
+    assert render_progress(phase, 32_000_000_000, 80) ==
+        "  62/64 checked · 2 active · obsidian (32s), skills"
+    assert render_progress(phase, 32_000_000_001, 80) ==
+        "  62/64 checked · 2 active · obsidian (32s), skills (5s)"
+}
+
+test "progress reserves the last cell and counts omitted names" {
+    let active: Vec<ActiveRepo> = [
+        ActiveRepo { index: 0, name: "hearth", start_ns: 0 },
+        ActiveRepo { index: 1, name: "skills", start_ns: 0 },
+        ActiveRepo { index: 2, name: "obsidian", start_ns: 0 },
+        ActiveRepo { index: 3, name: "terraform", start_ns: 0 },
+    ]
+    let full = "  42/64 checked · 4 active · hearth, skills, obsidian, terraform"
+    let phase = Progress.Checking { checked: 42, total: 64, active: active.view_of() }
+    assert render_progress(phase, 0, 0) == full
+    assert render_progress(phase, 0, std.text.str_width(full) + 1) == full
+    let short = "  42/64 checked · 4 active · hearth, skills +2 more"
+    assert render_progress(phase, 0, std.text.str_width(short) + 1) == short
+    assert render_progress(phase, 0, 6) == "42/64"
+    for width in 1..90 {
+        assert std.text.str_width(render_progress(phase, 0, width)) < width
+    }
+}
+
+test "long names retain the age within the available columns" {
+    let active: Vec<ActiveRepo> = [ActiveRepo { index: 0, name: "a-very-long-repository-name", start_ns: 0 }]
+    let expected = "  63/64 checked · 1 active · a-very… (32s)"
+    let phase = Progress.Checking { checked: 63, total: 64, active: active.view_of() }
+    assert render_progress(phase, 32_000_000_000, std.text.str_width(expected) + 1) == expected
+}
+
+test "discovery shows the login and ages from five seconds within the terminal width" {
+    let phase = Progress.Discovering { login: "anomalyco", start_ns: 1 }
+    let line = "  discovering repositories · anomalyco"
+    assert render_progress(phase, 5_000_000_000, 0) == line
+    assert render_progress(phase, 5_000_000_001, 80) == "$line (5s)"
+    assert render_progress(phase, 6_000_000_001, 80) == "$line (6s)"
+    let short = "  discovering repositories · anom… (6s)"
+    assert render_progress(phase, 6_000_000_001, std.text.str_width(short) + 1) == short
+    assert render_progress(phase, 6_000_000_001, 12) == "discovering"
+    for width in 1..50 {
+        let fitted = render_progress(phase, 6_000_000_001, width)
+        assert std.text.str_width(fitted) < width
+        assert !fitted.contains("+1 more")
+    }
+}
+
+priv layer FixedTerminal: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
+        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
+    }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.EPIPE, "<tty>")
+    }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
+}
+
+test "only a measured shrink that wraps the progress line clears its suffix" {
+    provide { std.sys.Stdio.Capture } {
+        let line = "  0/19 checked · 1 active · repo-0"
+        let width = std.text.str_width(line)
+        assert width > 32 && width < 44
+        clear_progress(line, 44, 32)?
+        clear_progress(line, 44, width)?
+        clear_progress(line, 44, 44)?
+        clear_progress(line, 44, 0)?
+        clear_progress(line, 0, 32)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[J\x1b[2K\x1b[2K\x1b[2K\x1b[2K"
+    }
+}
+
+test "discovery progress requires an enabled terminal and a valid login" {
+    assert show_discovery_progress(true, "anomalyco")
+    assert !show_discovery_progress(false, "anomalyco")
+    assert !show_discovery_progress(true, "anomalý")
+    assert !show_discovery_progress(true, "owner\x1b[2K")
+}
+
+test "discovery clears its line before returning an error" {
+    provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
+        let phase = Progress.Discovering { login: "owner", start_ns: std.sys.Clock.now() }
+        let display = start_progress(phase)?
+        let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
+        let _ = channel.send(.Err(.MissingTool(.Gh)))
+        let received = try wait_with_progress(channel, phase, move display)
+        std.sync.Channel.close(channel)
+        std.sync.Channel.release(move channel)
+        assert received is .Ok(.Err(.MissingTool(.Gh)))
+        assert std.sys.Stdio.Capture.stdout_text()? == "\r  discovering repositories · owner\r\x1b[2K"
+    }
+}

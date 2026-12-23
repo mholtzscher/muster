@@ -46,20 +46,6 @@ test "coordinator stops and joins outstanding jobs after output failure" {
     }
 }
 
-test "only a measured shrink that wraps the progress line clears its suffix" {
-    provide { std.sys.Stdio.Capture } {
-        let line = "  0/19 checked · 1 active · repo-0"
-        let width = std.text.str_width(line)
-        assert width > 32 && width < 44
-        clear_progress(line, 44, 32)?
-        clear_progress(line, 44, width)?
-        clear_progress(line, 44, 44)?
-        clear_progress(line, 44, 0)?
-        clear_progress(line, 0, 32)?
-        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[J\x1b[2K\x1b[2K\x1b[2K\x1b[2K"
-    }
-}
-
 test "progress reflects starts before the first completion" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
@@ -92,16 +78,6 @@ test "a partially written reset list is fatal" {
         }
         assert std.sys.Stdio.Capture.stderr_text()? == "Resetting"
     }
-}
-
-priv layer FixedTerminal: std.sys.Tty {
-    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
-        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
-    }
-    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.EPIPE, "<tty>")
-    }
-    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
 }
 
 test "progress orders late start events by time and removes the finished index" {
@@ -138,32 +114,11 @@ test "failed live progress write joins outstanding workers" {
     }
 }
 
-test "discovery progress requires an enabled terminal and a valid login" {
-    assert show_discovery_progress(true, "anomalyco")
-    assert !show_discovery_progress(false, "anomalyco")
-    assert !show_discovery_progress(true, "anomalý")
-    assert !show_discovery_progress(true, "owner\x1b[2K")
-}
-
 test "discovery reports output failure when the initial progress write fails" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
             let result = try discover_with_progress(.User("owner"), "owner")
             assert result is .Err(.OutputFailed(_))
         }
-    }
-}
-
-test "discovery clears its line before returning an error" {
-    provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
-        let phase = Progress.Discovering { login: "owner", start_ns: std.sys.Clock.now() }
-        let line = draw_progress(phase)?
-        let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
-        let _ = channel.send(.Err(.MissingTool(.Gh)))
-        let received = try wait_progress(channel, phase, move line)
-        std.sync.Channel.close(channel)
-        std.sync.Channel.release(move channel)
-        assert received is .Ok(.Err(.MissingTool(.Gh)))
-        assert std.sys.Stdio.Capture.stdout_text()? == "\r  discovering repositories · owner\r\x1b[2K"
     }
 }
