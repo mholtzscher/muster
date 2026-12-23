@@ -4,8 +4,6 @@ Clone a GitHub user's or organization's repositories and keep them up to date.
 
 ![Muster clones three sample repositories, then fast-forwards one on the next run.](demo/muster.gif)
 
-[Watch the demo with playback controls (MP4, 11s)](demo/muster.mp4)
-
 ## Build and run
 
 From the project root, use [mise](https://mise.jdx.dev/) and Clang 16+ to build Muster.
