@@ -1,5 +1,5 @@
 Package {
-    name: "reposync"
+    name: "muster"
     version: "0.2.0" // x-release-please-version
-    entry: "reposync.main"
+    entry: "muster.main"
 }

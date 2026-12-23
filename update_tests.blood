@@ -1,11 +1,11 @@
-namespace reposync.git
+namespace muster.git
 
-priv fn update_git(path: str, args: Vec<str>) -> str needs { std.sys.Process } fails { reposync.Diagnostic } {
-    reposync.checked_text(.Git, args, path)?.trim()
+priv fn update_git(path: str, args: Vec<str>) -> str needs { std.sys.Process } fails { muster.Diagnostic } {
+    muster.checked_text(.Git, args, path)?.trim()
 }
 
 priv fn update_fixture(path: str) -> LocalClone
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic, std.sys.IoError, reposync.identity.IdentityError, reposync.RepoError } {
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError, muster.identity.IdentityError, muster.RepoError } {
     update_git(path, ["init", "-q", "-b", "source"])?
     update_git(path, ["config", "user.email", "test@example.org"])?
     update_git(path, ["config", "user.name", "Test"])?
@@ -22,13 +22,13 @@ priv fn update_fixture(path: str) -> LocalClone
     update_git(path, ["update-ref", "refs/remotes/origin/main", "source"])?
     update_git(path, ["switch", "-qc", "main", "source~"])?
     update_git(path, ["branch", "--set-upstream-to=origin/main"])?
-    let id = reposync.identity.RepoId.new("Owner", "project")?
-    let .MatchingClone(repo) = inspect(id, path)? else { fail reposync.RepoError.FilesystemFailed("fixture inspection failed") }
+    let id = muster.identity.RepoId.new("Owner", "project")?
+    let .MatchingClone(repo) = inspect(id, path)? else { fail muster.RepoError.FilesystemFailed("fixture inspection failed") }
     repo
 }
 
-priv fn update_fixture_plan(path: str) -> reposync.UpdatePlan needs { std.sys.Process } fails { reposync.Diagnostic } {
-    reposync.UpdatePlan {
+priv fn update_fixture_plan(path: str) -> muster.UpdatePlan needs { std.sys.Process } fails { muster.Diagnostic } {
+    muster.UpdatePlan {
         branch: "main",
         current_commit: CommitId { value: update_git(path, ["rev-parse", "HEAD"])? },
         target_commit: CommitId { value: update_git(path, ["rev-parse", "origin/main"])? },
@@ -89,8 +89,8 @@ test "diverged reset revalidates collision and pins the exact target" {
         defer tmp.close_quiet()
         let repo = update_fixture(tmp.path())?
         update_git(repo.path, ["commit", "--allow-empty", "-qm", "local"])?
-        let plan = reposync.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 1 }
-        let stale = reposync.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 2 }
+        let plan = muster.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 1 }
+        let stale = muster.ResetPlan { update: update_fixture_plan(repo.path)?, commits_to_discard: 2 }
         assert reset(repo, stale)? is .Blocked(.StalePlan)
         assert fast_forward(repo, plan.update)? is .Blocked(.StalePlan)
         update_git(repo.path, ["remote", "set-url", "origin", "https://github.com/Other/project.git"])?

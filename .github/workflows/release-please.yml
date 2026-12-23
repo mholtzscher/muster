@@ -54,7 +54,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ needs.release-please.outputs.tag }}
-      ARCHIVE: reposync-${{ needs.release-please.outputs.tag }}-${{ matrix.target }}.tar.gz
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,10 +64,17 @@ jobs:
       - run: mise run build
       - name: Package and smoke-test the extracted binary
         run: |
-          tar -czf "$ARCHIVE" reposync
+          binary=muster
+          # Recovery checks out the original tag, which may predate the rename.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -x reposync && ! -e muster ]]; then
+            binary=reposync
+          fi
+          ARCHIVE="$binary-$TAG-$TARGET.tar.gz"
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          tar -czf "$ARCHIVE" "$binary"
           mkdir smoke
           tar -xzf "$ARCHIVE" -C smoke
-          ./smoke/reposync --help
+          "./smoke/$binary" --help
       - name: Upload missing release assets
         env:
           GH_TOKEN: ${{ github.token }}

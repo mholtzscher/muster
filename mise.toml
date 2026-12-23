@@ -14,8 +14,8 @@ fi
 ") }}'''
 
 [tasks.build]
-description = "Build ./reposync"
-run = "blood build -o reposync"
+description = "Build ./muster"
+run = "blood build -o muster"
 
 [tasks.check]
 description = "Type-check the Blood package"
@@ -33,7 +33,7 @@ run = "blood test"
 description = "Build and run offline CLI and Git acceptance tests"
 depends = ["build"]
 dir = "tests"
-env = { REPOSYNC_BIN = "{{ config_root }}/reposync" }
+env = { MUSTER_BIN = "{{ config_root }}/muster" }
 run = [
     "blood test --engine native",
     "blood check",

@@ -1,9 +1,9 @@
-namespace reposync
+namespace muster
 
-priv fn archived_inventory() -> Discovery fails { reposync.identity.IdentityError } {
+priv fn archived_inventory() -> Discovery fails { muster.identity.IdentityError } {
     let repositories: Vec<Repository> = []
     for i in 0..19 {
-        let id = reposync.identity.RepoId.new("owner", "repo-$i")?
+        let id = muster.identity.RepoId.new("owner", "repo-$i")?
         repositories.push(Repository { id, archived: true, default_branch: .None })
     }
     Discovery { repositories, protocol: .Https }

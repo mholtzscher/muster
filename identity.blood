@@ -1,4 +1,4 @@
-namespace reposync.identity
+namespace muster.identity
 
 pub struct RepoId {
     priv owner: str,

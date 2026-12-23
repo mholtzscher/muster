@@ -1,8 +1,8 @@
-namespace reposync.git
+namespace muster.git
 
 priv fn update_layout(repo: LocalClone, prepared: bool) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic, std.sys.IoError } {
-    if reposync.checked_text(.Git, ["rev-parse", "--git-dir"], repo.path)? != ".git\n" { return false }
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError } {
+    if muster.checked_text(.Git, ["rev-parse", "--git-dir"], repo.path)? != ".git\n" { return false }
     for entry in std.sys.Fs.list(std.path.join(repo.path, ".git"))? {
         match entry.name {
             "MERGE_HEAD" | "MERGE_MSG" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" |
@@ -13,11 +13,11 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> bool
         }
     }
     for key in ["core.sparseCheckout", "core.ignoreCase"] {
-        if reposync.checked_text(.Git, ["config", "--bool", "--default=false", "--get", key.clone()], repo.path)? != "false\n" {
+        if muster.checked_text(.Git, ["config", "--bool", "--default=false", "--get", key.clone()], repo.path)? != "false\n" {
             return false
         }
     }
-    let index = reposync.checked_text(.Git, ["ls-files", "-v", "--stage", "-z"], repo.path)?
+    let index = muster.checked_text(.Git, ["ls-files", "-v", "--stage", "-z"], repo.path)?
     for record in index.split("\0") {
         if !record.is_empty() && (!record.starts_with("H ") || record.starts_with("H 160000 ")) { return false }
     }
@@ -26,7 +26,7 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> bool
 
 // Tree entries catch a local file blocking a directory. Check ancestors
 // separately for a target leaf replacing a local directory.
-priv fn update_collisions(tree: str, others: str) -> reposync.OverwriteSafety {
+priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
     let leaves: Set<str> = Set.new()
     let directories: Set<str> = Set.new()
     for record in tree.split("\0") {
@@ -57,47 +57,47 @@ priv fn update_collisions(tree: str, others: str) -> reposync.OverwriteSafety {
     if collisions.is_empty() { .Safe } else { .Collision(move collisions) }
 }
 
-priv fn update_probe(repo: LocalClone, plan: reposync.UpdatePlan, prepared: bool) -> reposync.OverwriteSafety
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic, std.sys.IoError } {
+priv fn update_probe(repo: LocalClone, plan: muster.UpdatePlan, prepared: bool) -> muster.OverwriteSafety
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError } {
     if !update_layout(repo, prepared)? { return .Indeterminate }
     let target = plan.target_commit.value
-    let tree = reposync.checked_text(.Git, ["ls-tree", "-rtz", target.clone()], repo.path)?
+    let tree = muster.checked_text(.Git, ["ls-tree", "-rtz", target.clone()], repo.path)?
     // No --exclude-standard: even a successful read-tree dry run can
     // overlook ignored files, including descendants of ignored directories.
-    let listing = reposync.capture(.Git, ["ls-files", "--others", "-z"], repo.path)?
+    let listing = muster.capture(.Git, ["ls-files", "--others", "-z"], repo.path)?
     // Unreadable directories can be skipped with only a warning.
     if !(listing.status is .Code { code: 0 }) || !listing.stderr.is_empty() { return .Indeterminate }
     let others = std.text.from_utf8(listing.stdout) catch { std.Malformed { .. } => return .Indeterminate }
     let safety = update_collisions(tree, others)
     if safety is .Safe {
-        let _ = reposync.checked_text(.Git, ["read-tree", "-n", "-m", "-u", plan.current_commit.value.clone(), target.clone()], repo.path)?
+        let _ = muster.checked_text(.Git, ["read-tree", "-n", "-m", "-u", plan.current_commit.value.clone(), target.clone()], repo.path)?
     }
     safety
 }
 
-pub fn overwrite_safety(repo: LocalClone, update: reposync.UpdatePlan) -> reposync.OverwriteSafety
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+pub fn overwrite_safety(repo: LocalClone, update: muster.UpdatePlan) -> muster.OverwriteSafety
+    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     if !update_identity(repo)? { return .Indeterminate }
     let result = try {
         update_probe(repo, update, false)?
     } catch {
-        reposync.Diagnostic { failure: .Spawn, .. } => fail .InspectFailed(reposync.Diagnostic {
+        muster.Diagnostic { failure: .Spawn, .. } => fail .InspectFailed(muster.Diagnostic {
             tool: .Git, failure: .Spawn, detail: "Cannot start Git for overwrite checks",
         }),
-        reposync.Diagnostic { .. } | std.sys.IoError { .. } => .Indeterminate,
+        muster.Diagnostic { .. } | std.sys.IoError { .. } => .Indeterminate,
     }
     result
 }
 
 priv fn update_identity(repo: LocalClone) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     let .MatchingClone(current) = inspect(repo.id, repo.path)? else { return false }
     repo.root_id.is_some() && repo.metadata_id.is_some() &&
         current.root_id == repo.root_id && current.metadata_id == repo.metadata_id
 }
 
-priv fn update_matches(repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+priv fn update_matches(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     if !update_identity(repo)? { return false }
     let state = checkout(repo)?
     let .Branch(branch) = state.head else { return false }
@@ -112,24 +112,24 @@ priv fn update_matches(repo: LocalClone, plan: reposync.UpdatePlan, discard: Opt
     }
 }
 
-priv fn refs_still_current(repo: LocalClone, plan: reposync.UpdatePlan) -> bool
-    needs { std.sys.Process } fails { reposync.Diagnostic } {
+priv fn refs_still_current(repo: LocalClone, plan: muster.UpdatePlan) -> bool
+    needs { std.sys.Process } fails { muster.Diagnostic } {
     let branch = plan.branch
-    let head = reposync.checked_text(.Git, ["symbolic-ref", "--no-recurse", "HEAD"], repo.path)?
+    let head = muster.checked_text(.Git, ["symbolic-ref", "--no-recurse", "HEAD"], repo.path)?
     if head != "refs/heads/$branch\n" { return false }
-    let refs = reposync.checked_text(.Git, ["rev-parse", "HEAD", "refs/remotes/origin/$branch"], repo.path)?
+    let refs = muster.checked_text(.Git, ["rev-parse", "HEAD", "refs/remotes/origin/$branch"], repo.path)?
     refs == "${plan.current_commit.value}\n${plan.target_commit.value}\n"
 }
 
-priv fn update_refs_match(repo: LocalClone, plan: reposync.UpdatePlan) -> bool needs { std.sys.Process } {
+priv fn update_refs_match(repo: LocalClone, plan: muster.UpdatePlan) -> bool needs { std.sys.Process } {
     refs_still_current(repo, plan) ?? false
 }
 
-priv fn update_write(repo: LocalClone, plan: reposync.UpdatePlan) -> () needs { std.sys.Process } fails { reposync.Diagnostic } {
+priv fn update_write(repo: LocalClone, plan: muster.UpdatePlan) -> () needs { std.sys.Process } fails { muster.Diagnostic } {
     let old = plan.current_commit.value
     let target = plan.target_commit.value
-    let _ = reposync.checked_text(.Git, ["read-tree", "-m", "-u", old.clone(), target.clone()], repo.path) catch {
-        d => fail reposync.Diagnostic { tool: .Git, failure: d.failure, detail: "Checkout may be partially updated; inspect index and worktree. ${d.detail}" }
+    let _ = muster.checked_text(.Git, ["read-tree", "-m", "-u", old.clone(), target.clone()], repo.path) catch {
+        d => fail muster.Diagnostic { tool: .Git, failure: d.failure, detail: "Checkout may be partially updated; inspect index and worktree. ${d.detail}" }
     }
     // Git can emit checkout errors without a failing exit status.
     let checks: Vec<Vec<str>> = [
@@ -137,12 +137,12 @@ priv fn update_write(repo: LocalClone, plan: reposync.UpdatePlan) -> () needs { 
         ["diff-files", "--quiet", "--"],
     ]
     for args in checks {
-        let _ = reposync.checked_text(.Git, args, repo.path) catch {
-            d => fail reposync.Diagnostic { tool: .Git, failure: d.failure, detail: "Checkout verification failed; inspect index and worktree." }
+        let _ = muster.checked_text(.Git, args, repo.path) catch {
+            d => fail muster.Diagnostic { tool: .Git, failure: d.failure, detail: "Checkout verification failed; inspect index and worktree." }
         }
     }
     if !update_refs_match(repo, plan) {
-        fail reposync.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Refs changed after checkout; inspect index and worktree before retrying." }
+        fail muster.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Refs changed after checkout; inspect index and worktree before retrying." }
     }
 }
 
@@ -158,8 +158,8 @@ priv fn update_exchange(mut child: std.sys.IoChild, request: str, expected: str)
     (reply.to_str() ?? "") == expected
 }
 
-priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic } {
+priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
     // Both refs are now locked. Reinspect the checkout in case the path,
     // symbolic HEAD, index or working files changed while waiting for Git.
     if !(update_matches(repo, plan, discard) ?? false) || !update_refs_match(repo, plan) { return false }
@@ -168,21 +168,21 @@ priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: reposy
     if (child.try_wait() ?? .Some(.Unknown)).is_some() { return false }
     update_write(repo, plan)?
     if !(update_identity(repo) ?? false) {
-        fail reposync.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Checkout replaced during update; inspect index and worktree." }
+        fail muster.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Checkout replaced during update; inspect index and worktree." }
     }
     true
 }
 
-priv fn update_transaction(repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.Diagnostic } {
+priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
     let cmd = std.sys.command("/usr/bin/env")
-    cmd.args = reposync.child_args(.Git, ["update-ref", "--stdin", "--no-deref", "-m", "reposync: update"])
+    cmd.args = muster.child_args(.Git, ["update-ref", "--stdin", "--no-deref", "-m", "muster: update"])
     cmd.cwd = repo.path.clone()
     cmd.timeout_ns = 900_000_000_000
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }) catch {
-        std.sys.IoError { .. } => fail reposync.Diagnostic { tool: .Git, failure: .Spawn, detail: "Cannot start Git ref transaction." }
+        std.sys.IoError { .. } => fail muster.Diagnostic { tool: .Git, failure: .Spawn, detail: "Cannot start Git ref transaction." }
     }
 
     let branch = plan.branch
@@ -194,7 +194,7 @@ priv fn update_transaction(repo: LocalClone, plan: reposync.UpdatePlan, discard:
         // is a stale plan; a lock failure with unchanged refs is a Git error.
         let status = child.close_exit() ?? .Unknown
         if !refs_still_current(repo, plan)? { return false }
-        fail reposync.Diagnostic { tool: .Git, failure: .Terminated(status), detail: "Cannot prepare Git ref transaction; checkout unchanged." }
+        fail muster.Diagnostic { tool: .Git, failure: .Terminated(status), detail: "Cannot prepare Git ref transaction; checkout unchanged." }
     }
 
     // Always close stdin and reap, even on broken pipes. EOF also aborts
@@ -211,13 +211,13 @@ priv fn update_transaction(repo: LocalClone, plan: reposync.UpdatePlan, discard:
     if !acknowledged || !(status is .Code { code: 0 }) {
         let detail = if commit { "Checkout updated; cannot confirm ref commit. Inspect HEAD, index and worktree." }
             else { "Cannot confirm Git transaction abort." }
-        fail reposync.Diagnostic { tool: .Git, failure: .Terminated(status), detail }
+        fail muster.Diagnostic { tool: .Git, failure: .Terminated(status), detail }
     }
     commit
 }
 
-priv fn apply_update(repo: LocalClone, plan: reposync.UpdatePlan, discard: Option<reposync.CommitCount>) -> reposync.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> muster.ApplyResult
+    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     if !update_matches(repo, plan, discard)? || !update_refs_match(repo, plan) { return .Blocked(.StalePlan) }
     if std.sys.Fs.exists(std.path.join(repo.path, ".git/refs/heads/${plan.branch}.lock")) ?? true {
         return .Blocked(.StalePlan)
@@ -229,12 +229,12 @@ priv fn apply_update(repo: LocalClone, plan: reposync.UpdatePlan, discard: Optio
     if committed { .Applied } else { .Blocked(.StalePlan) }
 }
 
-pub fn fast_forward(repo: LocalClone, plan: reposync.UpdatePlan) -> reposync.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+pub fn fast_forward(repo: LocalClone, plan: muster.UpdatePlan) -> muster.ApplyResult
+    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     apply_update(repo, plan, .None)?
 }
 
-pub fn reset(repo: LocalClone, plan: reposync.ResetPlan) -> reposync.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { reposync.RepoError } {
+pub fn reset(repo: LocalClone, plan: muster.ResetPlan) -> muster.ApplyResult
+    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     apply_update(repo, plan.update, .Some(plan.commits_to_discard))?
 }

@@ -1,7 +1,7 @@
-namespace reposync
+namespace muster
 
-priv fn sample_result(move outcome: Outcome) -> RepoResult fails { reposync.identity.IdentityError } {
-    let id = reposync.identity.RepoId.new("org", "docs")?
+priv fn sample_result(move outcome: Outcome) -> RepoResult fails { muster.identity.IdentityError } {
+    let id = muster.identity.RepoId.new("org", "docs")?
     RepoResult { id, outcome }
 }
 

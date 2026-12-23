@@ -1,8 +1,8 @@
-namespace reposync.git
+namespace muster.git
 
-priv fn clone_fixture() -> reposync.Repository fails { reposync.identity.IdentityError } {
-    reposync.Repository {
-        id: reposync.identity.RepoId.new("Owner", "project")?,
+priv fn clone_fixture() -> muster.Repository fails { muster.identity.IdentityError } {
+    muster.Repository {
+        id: muster.identity.RepoId.new("Owner", "project")?,
         default_branch: .None,
         archived: false,
     }
@@ -18,7 +18,7 @@ test "prepare root creates only discovered parents and rejects links" {
     provide { std.sys.MemFs } {
         prepare_root("/root", [])?
         assert !std.sys.Fs.exists("/root")?
-        let repos: Vec<reposync.Repository> = [clone_fixture()?]
+        let repos: Vec<muster.Repository> = [clone_fixture()?]
         for bad in ["/new/.GiT/objects", "/new/../other"] {
             assert (try prepare_root(bad, repos)).is_err()
             assert !std.sys.Fs.exists("/new")?

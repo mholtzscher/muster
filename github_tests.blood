@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 priv fn github_fixture() -> str {
     r#"{"owner":{"login":"Alice"},"name":"Demo","default_branch":null,"archived":false,"visibility":"public","fork":true}"#

@@ -1,7 +1,7 @@
-namespace reposync.git
+namespace muster.git
 
 pub struct LocalClone {
-    priv id: reposync.identity.RepoId,
+    priv id: muster.identity.RepoId,
     priv path: str,
     priv root_id: Option<std.sys.FileId> = .None,
     priv metadata_id: Option<std.sys.FileId> = .None,
@@ -11,6 +11,6 @@ pub struct CommitId {
     priv value: str,
 }
 
-pub fn LocalClone.id(repo: LocalClone) -> view reposync.identity.RepoId { repo.id }
+pub fn LocalClone.id(repo: LocalClone) -> view muster.identity.RepoId { repo.id }
 pub fn LocalClone.path(repo: LocalClone) -> view str { repo.path }
 pub fn CommitId.value(commit: CommitId) -> view str { commit.value }

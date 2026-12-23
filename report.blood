@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 // Repository names and commit IDs are validated by their constructors.
 // Other display fields have a byte budget after escaping (two per line at most).
@@ -217,13 +217,13 @@ priv fn render_progress(checked: u64, total: u64, active: Vec<ActiveRepo>, now_n
     "${line[0..best_end]}$best_suffix"
 }
 
-pub fn render_reset(repo: reposync.identity.RepoId, plan: ResetPlan) -> str {
+pub fn render_reset(repo: muster.identity.RepoId, plan: ResetPlan) -> str {
     let old = plan.update.current_commit.value()
     let target = plan.update.target_commit.value()
     reset_line(repo, plan.update.branch, old, target, plan.commits_to_discard)
 }
 
-priv fn reset_line(repo: reposync.identity.RepoId, branch: str, old: str, target: str, n: CommitCount) -> str {
+priv fn reset_line(repo: muster.identity.RepoId, branch: str, old: str, target: str, n: CommitCount) -> str {
     "${repo.name()}  ${visible_branch(branch)}  ${old[..7]} -> ${target[..7]}  ${commit_text(n, "local")}"
 }
 

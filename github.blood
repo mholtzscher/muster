@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 @derive(std.Json)
 priv struct GithubOwner { priv login: str }
@@ -65,9 +65,9 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
                     fail github_invalid("Inconsistent GitHub repository visibility")
                 }
             }
-            let id = reposync.identity.RepoId.new(owner.clone(), row.name.clone()) catch {
-                reposync.identity.IdentityError.InvalidOwner => fail github_invalid("Invalid GitHub owner"),
-                reposync.identity.IdentityError.InvalidName => fail github_invalid("Invalid GitHub repository name"),
+            let id = muster.identity.RepoId.new(owner.clone(), row.name.clone()) catch {
+                muster.identity.IdentityError.InvalidOwner => fail github_invalid("Invalid GitHub owner"),
+                muster.identity.IdentityError.InvalidName => fail github_invalid("Invalid GitHub repository name"),
             }
             let branch = std.json.decode<Option<str>>(row.default_branch) catch {
                 std.json.Bad { .. } => fail github_invalid("Malformed GitHub default branch")
@@ -128,9 +128,9 @@ pub fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { R
     let active = std.json.decode<GithubOwner>(account) catch {
         std.json.Bad { .. } => fail github_invalid("Malformed GitHub account")
     }
-    if !reposync.identity.valid_owner(active.login) { fail github_invalid("Invalid active GitHub login") }
+    if !muster.identity.valid_owner(active.login) { fail github_invalid("Invalid active GitHub login") }
     let query = github_query(target, active.login)
-    if !reposync.identity.valid_owner(query.owner) { fail .InvalidOptions("Invalid GitHub login") }
+    if !muster.identity.valid_owner(query.owner) { fail .InvalidOptions("Invalid GitHub login") }
     let preference = checked_text(.Gh, ["config", "get", "git_protocol", "--host", "github.com"], ".") catch {
         Diagnostic { tool, failure, detail } => fail .DiscoveryFailed(Diagnostic { tool, failure, detail })
     }

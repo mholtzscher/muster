@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     let args: Vec<std.bytes.Bytes> = []

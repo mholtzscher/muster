@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 // Process alone cannot read Env. Use env's argv interface to inherit selectively.
 pub fn child_args(tool: Tool, args: Vec<str>) -> Vec<str> {

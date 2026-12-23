@@ -1,4 +1,4 @@
-namespace reposync
+namespace muster
 
 pub fn decide_inspection(mode: Mode, move state: LocalState) -> InspectionDecision {
     match state {
