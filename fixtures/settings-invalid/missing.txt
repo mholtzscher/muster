@@ -1,8 +1,0 @@
-namespace settings_cli
-
-@derive(settings.Resolve)
-pub struct App {
-    pub count: u64,
-}
-
-pub fn main() {}

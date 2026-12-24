@@ -1,9 +1,0 @@
-namespace settings_cli
-
-@derive(settings.Resolve)
-pub struct App {
-    pub cache: bool = true,
-    pub no_cache: str = "",
-}
-
-pub fn main() {}
