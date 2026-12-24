@@ -1,34 +1,5 @@
 namespace muster.git
 
-priv fn safe_directory(path: str, create: bool) -> bool
-    needs { std.sys.Fs } fails { std.sys.IoError } {
-    if path.is_empty() || path.contains("\0") { return false }
-    let parts = path.split("/")
-    for part in parts {
-        if part == ".." || part.eq_ignore_ascii_case(".git") { return false }
-    }
-    let prefix = if path.starts_with("/") { "/" } else { "." }
-    for part in parts {
-        if part.is_empty() || part == "." { continue }
-        prefix = std.path.join(prefix, part)
-        if create && !std.sys.Fs.exists(prefix)? {
-            if (try std.sys.Fs.create_dir_mode(prefix, 0o700)) is .Err(e) {
-                if e.kind != .Exists { fail e }
-            }
-        }
-        if std.sys.Fs.lstat(prefix)?.kind != .Dir { return false }
-    }
-    true
-}
-
-pub fn prepare_root(directory: str, repositories: Vec<muster.Repository>) -> ()
-    needs { std.sys.Fs } fails { muster.RunError } {
-    let .Some(repo) = repositories.get_view(0) else { return }
-    if directory.is_empty() { fail .InvalidDestination(directory.clone()) }
-    let parent = std.path.join(directory, repo.id.owner().to_owned())
-    if !(safe_directory(parent, true) ?? false) { fail .InvalidDestination(parent) }
-}
-
 priv fn clone_url(id: muster.identity.RepoId, protocol: muster.Protocol) -> str {
     let slug = "${id.owner()}/${id.name()}.git"
     match protocol {

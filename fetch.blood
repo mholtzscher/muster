@@ -1,0 +1,79 @@
+namespace muster.git
+
+priv fn resolve_commit(path: str, revision: str) -> CommitId
+    needs { std.sys.Process } fails { muster.Diagnostic } {
+    let raw = muster.checked_text(.Git, ["rev-parse", "--verify", "--end-of-options",
+        "${revision}^{commit}"], path)?
+    if (raw.len() != 41 && raw.len() != 65) || !raw.ends_with("\n") {
+        fail invalid_git("invalid commit length")
+    }
+    let value = raw[0..raw.len() - 1].clone()
+    for c in value.chars() {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            fail invalid_git("invalid commit name")
+        }
+    }
+    CommitId { value }
+}
+
+priv fn fetch_tip(path: str, branch: str) -> CommitId
+    needs { std.sys.Process } fails { muster.Diagnostic } {
+    let source = "refs/heads/$branch"
+    let target = "refs/remotes/origin/$branch"
+    // Never let a branch introduce another destination or wildcard mapping.
+    if branch.is_empty() || branch.starts_with("-") || branch == "HEAD" ||
+        branch.contains("\0") || branch.contains(":") || branch.contains("*") {
+        fail invalid_git("invalid branch")
+    }
+    let _ = muster.checked_text(.Git, ["check-ref-format", source.clone()], path)?
+    if probe_git(path, ["symbolic-ref", "--quiet", target.clone()])?.is_some() {
+        fail invalid_git("symbolic tracking ref")
+    }
+    // Empty refmap suppresses opportunistic updates from remote.origin.fetch.
+    let _ = muster.checked_text(.Git, ["fetch", "--no-auto-maintenance", "--no-tags", "--no-prune", "--no-prune-tags",
+        "--no-recurse-submodules", "--refmap=", "origin", "+$source:$target"], path)?
+    let tip = resolve_commit(path, "FETCH_HEAD")?
+    if resolve_commit(path, target)?.value != tip.value { fail invalid_git("tracking tip changed") }
+    tip
+}
+
+pub fn fetch_default(repo: LocalClone, branch: str) -> CommitId
+    needs { std.sys.Process } fails { muster.RepoError } {
+    match (try fetch_tip(repo.path, branch)) {
+        .Ok(tip) => tip,
+        .Err(e) => fail .FetchFailed(move e),
+    }
+}
+
+priv fn relation_from_counts(text: str) -> muster.Relation fails { muster.Diagnostic } {
+    let counts = text.trim().split("\t")
+    if counts.len() != 2 { fail invalid_git("invalid commit counts") }
+    let ahead = std.num.parse_u64(counts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git("invalid ahead count") }
+    let behind = std.num.parse_u64(counts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git("invalid behind count") }
+    if text != "$ahead\t$behind\n" { fail invalid_git("invalid count format") }
+    let local = muster.CommitCount.check(ahead)
+    let remote = muster.CommitCount.check(behind)
+    if local is .Some(n) {
+        if remote is .Some(m) { return .Diverged { ahead: n, behind: m } }
+        return .Ahead(n)
+    }
+    if remote is .Some(m) { return .Behind(m) }
+    .Current
+}
+
+priv fn compare_tip(path: str, remote: CommitId) -> muster.Comparison
+    needs { std.sys.Process } fails { muster.Diagnostic } {
+    let local = resolve_commit(path, "HEAD")?
+    let counts = muster.checked_text(.Git, ["rev-list", "--left-right", "--count",
+        "${local.value}...${remote.value}", "--"], path)?
+    let relation = relation_from_counts(counts)?
+    muster.Comparison { local, remote: remote.clone(), relation }
+}
+
+pub fn compare(repo: LocalClone, remote: CommitId) -> muster.Comparison
+    needs { std.sys.Process } fails { muster.RepoError } {
+    match (try compare_tip(repo.path, remote)) {
+        .Ok(result) => result,
+        .Err(e) => fail .CompareFailed(move e),
+    }
+}
