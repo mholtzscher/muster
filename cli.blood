@@ -3,15 +3,15 @@ namespace muster
 /// Sync GitHub repositories. --force-update can remove local commits from a branch without prompting.
 @derive(clix.Command)
 @clix.Command(name: "muster", version: "0.4.0") // x-release-please-version
-priv enum Args {
+priv enum Command {
     /// Sync repositories owned by a user.
-    User { options: Flags },
+    User { options: SyncOptions },
     /// Sync repositories owned by an organization.
-    Org { options: Flags },
+    Org { options: SyncOptions },
 }
 
 @derive(clix.Options)
-priv struct Flags {
+priv struct SyncOptions {
     @clix.Options(positional: true)
     login: str,
     /// Destination root.
@@ -35,11 +35,11 @@ priv struct Flags {
 }
 
 priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { clix.Usage, RunError } {
-    let parsed = clix.parse_bytes<Args>(args) catch {
+    let command = clix.parse_bytes<Command>(args) catch {
         clix.Invalid { message } => fail .InvalidOptions(message.clone()),
         _ => ?,
     }
-    let (flags, org) = match move parsed {
+    let (flags, org) = match move command {
         .User { options: f } => (move f, false),
         .Org { options: f } => (move f, true),
     }
