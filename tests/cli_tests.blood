@@ -132,6 +132,51 @@ test "help without tools" {
     }
 }
 
+test "config defaults yield to environment and explicit flags" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs", "legacy"])?
+        let config = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config)?
+        std.sys.write_text("$config/config.toml", "dir = 'file'\njobs = 2\nverbose = true\ninclude_archived = true\n")?
+        let args: Vec<str> = ["user", "team"]
+        let first = invoke(home, args, "", 0)?
+        assert first.contains("2 jobs")
+        assert entries("$home/work/file/Team")? == ["docs", "legacy"]
+        assert words(invoke(home, args, "", 0)?).contains("current docs")
+        assert !words(invoke(home, args, "MUSTER_VERBOSE=false", 0)?).contains("current docs")
+        assert invoke(home, args, "MUSTER_JOBS=3", 0)?.contains("3 jobs")
+        let _ = invoke(home, args, "MUSTER_DIR=env", 0)?
+        assert entries("$home/work/env/Team")? == ["docs", "legacy"]
+        let skipped = invoke(home, args, "MUSTER_INCLUDE_ARCHIVED=false", 0)?
+        assert words(skipped).contains("skipped legacy archived")
+
+        let flags: Vec<str> = ["org", "team", "--dir", "cli", "--jobs", "5", "--no-verbose", "--no-include-archived"]
+        let out = invoke(home, flags, "MUSTER_DIR=env", 0)?
+        assert entries("$home/work/cli/Team")? == ["docs"]
+        assert out.contains("1 skipped (archived)")
+        assert !out.contains("legacy")
+        assert invoke(home, flags, "MUSTER_JOBS=3", 0)?.contains("5 jobs")
+    }
+}
+
+test "malformed config blocks discovery but leaves help available" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        setup(home, ["docs"])?
+        std.sys.Fs.make_dir_all("$home/.config/muster")?
+        std.sys.write_text("$home/.config/muster/config.toml", "jobs = [")?
+        let _ = invoke(home, ["org", "team"], "", 2)?
+        assert std.text.lower(invoke(home, ["org", "--help"], "", 0)?).contains("usage:")
+        assert !std.sys.Fs.exists("$home/calls")?
+        assert entries("$home/work")?.is_empty()
+    }
+}
+
 test "invalid arguments precede discovery" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
