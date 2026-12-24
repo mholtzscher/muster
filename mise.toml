@@ -13,20 +13,28 @@ else
 fi
 ") }}'''
 
+[tasks.fetch]
+description = "Fetch Blood package dependencies"
+run = "blood pkg fetch"
+
 [tasks.build]
 description = "Build ./muster"
+depends = ["fetch"]
 run = "blood build -o muster"
 
 [tasks.check]
 description = "Type-check the Blood package"
+depends = ["fetch"]
 run = "blood check"
 
 [tasks.lint]
 description = "Lint the Blood package"
+depends = ["fetch"]
 run = "blood lint"
 
 [tasks.test]
 description = "Run Blood tests"
+depends = ["fetch"]
 run = "blood test"
 
 [tasks.integration]
