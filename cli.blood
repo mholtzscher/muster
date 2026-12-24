@@ -14,16 +14,22 @@ priv enum Args {
 priv struct Flags {
     @cli.Command(positional: true)
     login: str,
-    /// Destination root.
-    @cli.Command(default: ".", value_name: "PATH")
-    dir: str,
-    /// Maximum concurrent repository jobs.
-    @cli.Command(default: "4", value_name: "N")
-    jobs: u64,
+    /// Destination root. [default: .]
+    @cli.Command(value_name: "PATH")
+    dir: Option<str>,
+    /// Maximum concurrent repository jobs. [default: 4]
+    @cli.Command(value_name: "N")
+    jobs: Option<u64>,
     /// Show current and skipped repositories.
+    @cli.Command(conflicts: "no_verbose")
     verbose: bool,
+    /// Disable verbose output.
+    no_verbose: bool,
     /// Include archived repositories.
+    @cli.Command(conflicts: "no_include_archived")
     include_archived: bool,
+    /// Exclude archived repositories.
+    no_include_archived: bool,
     /// Leave existing clones unchanged.
     @cli.Command(conflicts: "force_update")
     clone_only: bool,
@@ -31,19 +37,69 @@ priv struct Flags {
     force_update: bool,
 }
 
-pub fn parse(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
+priv fn read_settings() -> toml.Value needs { std.sys.Env, std.sys.Fs } fails { RunError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .Table([]) }
+    if home.is_empty() { return .Table([]) }
+    let path = std.path.join(home, ".config/muster/config.toml")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Table([]),
+        std.sys.IoError { .. } => fail .InvalidOptions("could not read ~/.config/muster/config.toml"),
+        std.Malformed { .. } => fail .InvalidOptions("invalid UTF-8 in ~/.config/muster/config.toml"),
+    }
+    toml.parse(text) catch {
+        toml.Error { .. } => fail .InvalidOptions("invalid TOML in ~/.config/muster/config.toml"),
+    }
+}
+
+priv fn directory_setting(flags: Flags, file: toml.Value) -> str needs { std.sys.Env } fails { RunError } {
+    if flags.dir is .Some(dir) { return dir.clone() }
+    if std.sys.Env.var("MUSTER_DIR") is .Some(dir) { return dir }
+    let .Some(value) = file.get("dir") else { return "." }
+    let .Str(dir) = value else { fail .InvalidOptions("dir must be a string in config.toml") }
+    dir.clone()
+}
+
+priv fn jobs_setting(flags: Flags, file: toml.Value) -> u64 needs { std.sys.Env } fails { RunError } {
+    if flags.jobs is .Some(jobs) { return jobs }
+    if std.sys.Env.var("MUSTER_JOBS") is .Some(raw) {
+        return std.num.parse_u64(raw) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail .InvalidOptions("jobs must be a positive integer"),
+        }
+    }
+    let .Some(value) = file.get("jobs") else { return 4 }
+    let .Int(jobs) = value else { fail .InvalidOptions("jobs must be an integer in config.toml") }
+    if jobs <= 0 { fail .InvalidOptions("jobs must be positive") }
+    jobs.to_u64()
+}
+
+priv fn bool_setting(enabled: bool, disabled: bool, name: str, key: str, file: toml.Value) -> bool
+    needs { std.sys.Env } fails { RunError } {
+    if enabled || disabled { return enabled }
+    if std.sys.Env.var(name) is .Some(raw) {
+        let .Some(value) = config.parse_bool(raw) else { fail .InvalidOptions("$name must be a boolean") }
+        return value
+    }
+    let .Some(value) = file.get(key) else { return false }
+    let .Bool(flag) = value else { fail .InvalidOptions("$key must be a boolean in config.toml") }
+    flag
+}
+pub fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
     let parsed = cli.parse_bytes<Args>(args)?
     let (flags, org) = match move parsed {
         .User { options: f } => (move f, false),
         .Org { options: f } => (move f, true),
     }
     if !muster.identity.valid_owner(flags.login) { fail .InvalidOptions("invalid GitHub login") }
-    if flags.dir.is_empty() { fail .InvalidOptions("--dir must not be empty") }
-    let .Some(jobs) = JobCount.check(flags.jobs) else { fail .InvalidOptions("--jobs must be positive") }
+    let file = read_settings()?
+    let directory = directory_setting(flags, file)?
+    if directory.is_empty() { fail .InvalidOptions("dir must not be empty") }
+    let .Some(jobs) = JobCount.check(jobs_setting(flags, file)?) else { fail .InvalidOptions("jobs must be positive") }
     let target: Target = if org { .Org(flags.login.clone()) } else { .User(flags.login.clone()) }
     let mode: Mode = if flags.clone_only { .CloneOnly } else if flags.force_update { .ForceUpdate } else { .Sync }
     Options {
-        target, mode, directory: flags.dir.clone(), jobs,
-        verbose: flags.verbose, include_archived: flags.include_archived,
+        target, mode, directory, jobs,
+        verbose: bool_setting(flags.verbose, flags.no_verbose, "MUSTER_VERBOSE", "verbose", file)?,
+        include_archived: bool_setting(flags.include_archived, flags.no_include_archived,
+            "MUSTER_INCLUDE_ARCHIVED", "include_archived", file)?,
     }
 }
