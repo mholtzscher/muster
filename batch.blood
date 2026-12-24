@@ -1,0 +1,128 @@
+namespace muster
+
+priv struct Batch {
+    results: Vec<RepoResult>,
+    resets: Vec<Pending>,
+}
+
+priv struct Pending {
+    repo: muster.git.LocalClone,
+    plan: ResetPlan,
+}
+
+priv enum WorkerEvent {
+    Started { index: u64, start_ns: u64 },
+    Finished { index: u64, job: JobResult },
+}
+
+priv struct ActiveRepo {
+    index: u64,
+    start_ns: u64,
+    name: str,
+}
+
+priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, progress: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
+    let total = inventory.repositories.len()
+    if total == 0 { return }
+    let max_jobs: u64 = options.jobs
+    let limit = std.num.min(total, max_jobs)
+    // Reserve both events even if a fork runs inline or output fails before a read.
+    let channel = std.sync.Channel.new<WorkerEvent>(2 * limit)
+    let active: Vec<ActiveRepo> = []
+    let error: Option<RunError> = .None
+    scope {
+        let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let next: u64 = 0
+        for checked in 0..total {
+            while next < total && next - checked < limit {
+                let index = next
+                let task = fork {
+                    if progress {
+                        let _ = channel.send(.Started { index, start_ns: std.sys.Clock.now() })
+                    }
+                    let job = process_repo(inventory.repositories[index], options, inventory.protocol)
+                    let _ = channel.send(.Finished { index, job })
+                }
+                handles.push_linear(move task)
+                next += 1
+            }
+            let received = try receive(mut batch, channel, options, checked, inventory, mut active, color)
+            if received is .Err(err) {
+                error = .Some(err)
+                break
+            }
+        }
+        for task in move handles { std.tasks.Task.join_ok(move task) }
+    }
+    std.sync.Channel.close(channel)
+    std.sync.Channel.release(move channel)
+    if error is .Some(err) { fail err }
+}
+
+priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, options: Options,
+    checked: u64, inventory: Discovery, mut active: Vec<ActiveRepo>, color: bool)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    loop {
+        let item = wait_for_check(channel, checked, inventory.repositories.len(), active)?
+        match item {
+            .Started { index, start_ns } => {
+                let name = inventory.repositories[index].id.name().to_owned()
+                active.push(ActiveRepo { index, start_ns, name })
+                // Concurrent sends can arrive out of timestamp order.
+                active.sort_by_key { repo => repo.start_ns }
+            },
+            .Finished { index, job } => {
+                active.retain { repo => repo.index != index }
+                match job {
+                    .Complete(result) => record(mut batch, move result, options.verbose, color)?,
+                    .PendingReset { repo, plan } => batch.resets.push(Pending { repo, plan }),
+                }
+                return
+            },
+        }
+    }
+}
+
+priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: bool)
+    needs { std.sys.Stdio } fails { RunError } {
+    if render_result(result, verbose, color) is .Some(line) {
+        match result.outcome {
+            .Blocked(_) | .Failed(_) => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch {
+                    std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
+                }
+            },
+            _ => stdout("$line\n")?,
+        }
+    }
+    batch.results.push(move result)
+}
+
+priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError } {
+    let count = batch.resets.len()
+    if count == 0 { return }
+    let noun = if count == 1 { "repository" } else { "repositories" }
+    let list = "Resetting $count $noun (--force-update; no prompt)\n"
+    for pending in batch.resets {
+        list.push("${render_reset(pending.repo.id().to_owned(), pending.plan)}\n")
+    }
+    write_reset_list(list)?
+    let resets = std.mem.replace(mut batch.resets, [])
+    for pending in move resets {
+        let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
+            .Ok(result) => applied(move result, .Reset),
+            .Err(err) => Outcome.Failed(err),
+        }
+        let result = RepoResult { id: pending.repo.id().to_owned(), outcome }
+        record(mut batch, move result, verbose, color)?
+    }
+}
+
+priv fn write_reset_list(bytes: [u8]) -> ()
+    needs { std.sys.Stdio } fails { RunError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe(bytes) catch {
+        std.sys.IoError { .. } => fail .OutputFailed("could not write reset list to stderr"),
+    }
+}
