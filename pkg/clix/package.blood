@@ -1,5 +1,5 @@
 Package {
-    name: "settings"
+    name: "clix"
     caps: [.Env, .Fs]
     deps: [
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }

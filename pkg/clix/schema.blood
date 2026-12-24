@@ -1,0 +1,73 @@
+namespace clix
+
+priv fn record(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>,
+    mut stmts: Vec<std.meta.Expr>) -> std.meta.Expr fails { std.meta.Refused } {
+    let join = std.meta.declared_use(s, "clix.path")?
+    let options = std.meta.declared_use(s, "clix.internal.Group")?
+    let add_positional = std.meta.declared_use(s, "clix.add_positional")?
+    let add_value = std.meta.declared_use(s, "clix.add_value")?
+    let add_switch = std.meta.declared_use(s, "clix.add_switch")?
+    let present = std.meta.declared_use(s, "clix.present")?
+    let positional = std.meta.declared_use(s, "clix.positional")?
+    let inits: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        let name = f.name
+        let ty = f.ty
+        let spec = std.meta.param(mut b, 0)
+        let m = std.meta.param(mut b, 0)
+        let cmd = std.meta.param(mut b, 1)
+        let parent = std.meta.param(mut b, 2)
+        let src = std.meta.param(mut b, 3)
+        let path: std.meta.Expr = quote { $join($parent, $name) }
+        let help = f.doc.clone()
+        let label = std.meta.attr_str(f.attrs, "value_name", "")?
+        let negative = std.meta.attr_str(f.attrs, "negative_help", "")?
+        let conflict = std.meta.attr_str(f.attrs, "conflicts", "")?
+        let other: std.meta.Expr = if conflict.is_empty() { quote { "" } } else { quote { $join($parent, $conflict) } }
+        let positive = std.meta.attr_bool(f.attrs, "positive")?
+        let value: std.meta.Expr = if s.types[ty.id] is .Named {
+            stmts.push(quote { $options.spec::<$ty>(mut $spec, $cmd, $path) })
+            quote { $options.decode::<$ty>($m, $cmd, $path, mut $src)? }
+        } else if std.meta.attr_bool(f.attrs, "positional")? {
+            stmts.push(quote { $add_positional(mut $spec, $cmd, $path, $help, $label) })
+            quote { $positional($m, $cmd, $path) }
+        } else if std.meta.attr_bool(f.attrs, "cli_only")? {
+            stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, "", false, $other) })
+            quote { $present($m, $cmd, $path) }
+        } else {
+            let (fallback, text, reader) = literal(mut b, s, f)?
+            if !(s.types[ty.id] is .Bool) || text != "false" { help.push(" [default: $text]") }
+            if s.types[ty.id] is .Bool {
+                stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, $negative, true, $other) })
+            } else {
+                let numeric = s.types[ty.id] is .Scalar { kind: .U64 }
+                stmts.push(quote { $add_value(mut $spec, $cmd, $path, $help, $label, $numeric) })
+            }
+            if s.types[ty.id] is .Scalar {
+                quote { $reader(mut $src, $path, $fallback, $positive)? }
+            } else {
+                quote { $reader($m, $cmd, $src, $path, $fallback)? }
+            }
+        }
+        inits.push(std.meta.FieldInit { name: name.clone(), value })
+    }
+    std.meta.quote_record(mut b, s.target, inits)
+}
+
+priv fn literal(mut b: std.meta.Builder, s: std.meta.Schema, field: std.meta.Field)
+    -> (std.meta.Expr, str, std.meta.Def) fails { std.meta.Refused } {
+    let value = match field.default {
+        .Required => fail std.meta.Refused { field: field.name.clone(), reason: "expected a literal default; default is missing" },
+        .Computed => fail std.meta.Refused { field: field.name.clone(), reason: "expected a literal default; computed default is unsupported" },
+        .Literal(v) => v,
+    }
+    let ty = s.types[field.ty.id]
+    match value {
+        .Str(text) if ty is .Str => (quote { $text }, text.clone(), std.meta.declared_use(s, "clix.resolve_str")?),
+        .Bool(on) if ty is .Bool => (quote { $on }, if on { "true" } else { "false" }, std.meta.declared_use(s, "clix.resolve_bool")?),
+        .Int { high: 0, low: n } | .U64(n) if ty is .Scalar { kind: .U64 } => {
+            (quote { $n }, "$n", std.meta.declared_use(s, "clix.resolve_u64")?)
+        },
+        _ => fail std.meta.Refused { field: field.name.clone(), reason: "expected a matching literal default" },
+    }
+}

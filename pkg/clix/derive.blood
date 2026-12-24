@@ -1,0 +1,147 @@
+namespace clix
+
+pub struct Attributes {
+    name: str = "",
+    version: str = "",
+    value_name: str = "",
+    negative_help: str = "",
+    positional: bool = false,
+    positive: bool = false,
+    cli_only: bool = false,
+    conflicts: str = "",
+}
+
+/// Derive the root command on a struct or an enum of named options payloads.
+/// Use @clix.Command on fields declared directly on the root struct.
+@deriver(
+    clix.derive_command,
+    attrs: clix.Attributes,
+    outputs: ["impl clix.internal.Root for {T}"],
+    uses: [clix.internal.Root, clix.internal.Group, clix.root, clix.sub, clix.selected, cli.chosen,
+        clix.path, clix.add_positional, clix.add_value, clix.add_switch, clix.present, clix.positional,
+        clix.resolve_str, clix.resolve_bool, clix.resolve_u64],
+)
+pub trait Command {}
+
+pub trait clix.internal.Root {
+    fn root() -> Spec;
+    fn spec(mut s: Spec, cmd: cli.CmdId, parent: str);
+    fn decode(m: cli.Matches, cmd: cli.CmdId, parent: str, mut sources: Sources) -> Self from {}
+        fails { cli.Usage, Invalid };
+}
+
+/// A reusable group of arguments. Nested fields prefix flags, environment keys and TOML paths.
+/// Use @clix.Options on these fields. `positive` rejects zero after
+/// all selected values have been type checked.
+@deriver(
+    clix.derive_options,
+    attrs: clix.Attributes,
+    outputs: ["impl clix.internal.Group for {T}"],
+    uses: [clix.internal.Group, clix.path, clix.add_positional, clix.add_value, clix.add_switch, clix.present, clix.positional,
+        clix.resolve_str, clix.resolve_bool, clix.resolve_u64],
+)
+pub trait Options {}
+
+pub trait clix.internal.Group {
+    fn spec(mut s: Spec, cmd: cli.CmdId, parent: str);
+    fn decode(m: cli.Matches, cmd: cli.CmdId, parent: str, mut sources: Sources) -> Self from {}
+        fails { cli.Usage, Invalid };
+}
+
+@budget(max_steps: 1000000)
+pub fn derive_command(s: std.meta.Schema) -> std.meta.DerivePlan {
+    derive(s, true)
+}
+
+@budget(max_steps: 1000000)
+pub fn derive_options(s: std.meta.Schema) -> std.meta.DerivePlan {
+    derive(s, false)
+}
+
+priv fn derive(s: std.meta.Schema, command: bool) -> std.meta.DerivePlan {
+    try {
+        let b = std.meta.builder(s)
+        let methods: Vec<std.meta.ImplFn> = []
+        let info = s.defs[s.target.id]
+        let contract = std.meta.declared_use(s, if command { "clix.internal.Root" } else { "clix.internal.Group" })?
+        let attrs = std.meta.def_attrs(s, s.target)
+        for attr in attrs {
+            if !command || (attr.key != "name" && attr.key != "version") {
+                fail std.meta.Refused { field: "", reason: "unsupported type attribute: ${attr.key}" }
+            }
+        }
+        if command {
+            let name = std.meta.attr_str(attrs, "name", std.text.ascii_lower_str(info.name))?
+            if !valid_name(name) {
+                fail std.meta.Refused { field: "", reason: "command name must be a single safe config folder name" }
+            }
+            let version = std.meta.attr_str(attrs, "version", "")?
+            let help = info.doc
+            let make = std.meta.declared_use(s, "clix.root")?
+            methods.push(std.meta.ImplFn { name: "root", overflow: .Default, body: quote { $make($name, $help, $version) } })
+        }
+        let stmts: Vec<std.meta.Expr> = []
+        let decode = match info.shape {
+            .Enum { linear: false, variants } if command && !variants.is_empty() => subcommands(mut b, s, variants, mut stmts)?,
+            .Struct { linear: false, fields } => {
+                let seen = Names { command, fields: Map.new(), env: Map.new(), flags: Map.new() }
+                validate_names(s, s.target, "", [], mut seen)?
+                record(mut b, s, fields, mut stmts)?
+            },
+            _ => fail std.meta.Refused { field: "", reason: "expected a struct or a nonempty command enum" },
+        }
+        let spec = std.meta.block_stmts(mut b, stmts)
+        methods.push(std.meta.ImplFn { name: "spec", overflow: .Default, body: spec })
+        methods.push(std.meta.ImplFn { name: "decode", overflow: .Default, body: decode })
+        let target = std.meta.named_ty(mut b, s.target)
+        std.meta.items(b, [.Impl { trait_def: contract, self_type: target, fns: methods }])
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    for c in name.chars() {
+        if c == '/' || c == '\\' || c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn subcommands(mut b: std.meta.Builder, s: std.meta.Schema, variants: Vec<std.meta.Variant>,
+    mut stmts: Vec<std.meta.Expr>) -> std.meta.Expr fails { std.meta.Refused } {
+    let sub = std.meta.declared_use(s, "clix.sub")?
+    let selected = std.meta.declared_use(s, "clix.selected")?
+    let chosen = std.meta.declared_use(s, "cli.chosen")?
+    let options = std.meta.declared_use(s, "clix.internal.Group")?
+    let target = s.target
+    let tail: std.meta.Expr = quote { () }
+    let seen: Map<str, str> = Map.new()
+    for i in 0..variants.len() {
+        let v = variants[i]
+        let variant = v.name
+        if !v.attrs.is_empty() {
+            fail std.meta.Refused { field: variant.clone(), reason: "unsupported attributes on a command variant" }
+        }
+        if v.fields.len() != 1 || std.meta.is_positional(v.fields.view_of()) {
+            fail std.meta.Refused { field: variant.clone(), reason: "expected one named field deriving clix.Options" }
+        }
+        if !v.fields[0].attrs.is_empty() {
+            fail std.meta.Refused { field: variant.clone(), reason: "unsupported attributes on a command payload" }
+        }
+        let ty = v.fields[0].ty
+        let name = std.text.ascii_lower_str(variant).replace("_", "-")
+        claim(mut seen, "command", name, variant)?
+        let help = v.doc
+        let spec = std.meta.param(mut b, 0)
+        let cmd = std.meta.param(mut b, 1)
+        stmts.push(quote { $sub::<$ty>(mut $spec, $cmd, $name, $help) })
+        let m = std.meta.param(mut b, 0)
+        let src = std.meta.param(mut b, 3)
+        let value: std.meta.Expr = quote { $options.decode::<$ty>($m, $chosen($m, $cmd), "", mut $src)? }
+        let fields: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: v.fields[0].name.clone(), value }]
+        let arm: std.meta.Expr = quote { $target.$variant { ..$fields } }
+        tail = if i == 0 { arm } else { quote { if $selected($m, $cmd, $name) { $arm } else { $tail } } }
+    }
+    tail
+}

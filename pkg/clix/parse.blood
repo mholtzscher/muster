@@ -1,0 +1,88 @@
+namespace clix
+
+pub struct Usage {
+    code: u8,
+    message: str,
+}
+
+pub struct Invalid {
+    message: str,
+}
+
+pub struct Spec {
+    priv cli: cli.Spec,
+    priv numbers: Vec<(cli.CmdId, str)>,
+    priv keys: Vec<(cli.CmdId, str)>,
+}
+
+pub struct Sources {
+    priv numbers: Map<str, u64>,
+    priv zero: Option<str> = .None,
+    priv prefix: str,
+    priv env: Map<str, str>,
+    priv file: toml.Value,
+}
+
+pub fn parse<T: clix.internal.Root>() -> T needs { std.sys.Env, std.sys.Fs } fails { Usage, Invalid } {
+    let args = std.os.args_bytes()
+    parse_bytes<T>(args)?
+}
+
+pub fn parse_bytes<T: clix.internal.Root>(args: [std.bytes.Bytes]) -> T
+    needs { std.sys.Env, std.sys.Fs } fails { Usage, Invalid } {
+    let spec = clix.internal.Root.root<T>()
+    clix.internal.Root.spec<T>(mut spec, cli.ROOT_CMD, "")
+    // Only struct roots combine fields from different derive traits. Check the
+    // actual negative IDs so nested CLI-only switches reserve no alias.
+    if spec.cli.cmds.len() == 1 {
+        let seen: Set<str> = Set.new()
+        for arg in spec.cli.args {
+            if arg.field.starts_with("no_") && !seen.insert(arg.field.clone()) {
+                fail Invalid { message: "flat field collision: ${arg.field}" }
+            }
+        }
+    }
+    try {
+        let name = spec.cli.cmds[0].name.clone()
+        let m = cli.matches_bytes(move spec.cli, args)?
+        let prefix = std.text.ascii_upper_str(name.replace("-", "_"))
+        let env: Map<str, str> = Map.new()
+        // Trait methods are pure. Snapshot only the selected command's configurable
+        // keys here; decode checks types only for values that win precedence.
+        let chosen = cli.chosen(m, cli.ROOT_CMD)
+        let numbers: Map<str, u64> = Map.new()
+        for entry in spec.numbers {
+            let (cmd, key) = entry
+            if cmd == chosen && read_option<u64>(m, cmd, key)? is .Some(value) {
+                numbers.insert(key.clone(), value)
+            }
+        }
+        for entry in spec.keys {
+            let (cmd, key) = entry
+            if cmd != chosen { continue }
+            let var = "${prefix}_${std.text.ascii_upper_str(key)}"
+            if std.sys.Env.var(var) is .Some(value) { env.insert(var.clone(), value) }
+        }
+        let sources = Sources { numbers, env, prefix: "${prefix}_", file: read_settings(name)? }
+        let result = clix.internal.Root.decode<T>(m, cli.ROOT_CMD, "", mut sources)?
+        if sources.zero is .Some(path) { fail Invalid { message: "$path must be positive" } }
+        result
+    } catch {
+        cli.Usage { code, message, .. } => fail Usage { code, message: message.clone() },
+        _ => ?,
+    }
+}
+
+priv fn read_settings(name: str) -> toml.Value needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .Table([]) }
+    if home.is_empty() { return .Table([]) }
+    let path = std.path.join(home, ".config/$name/config.toml")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Table([]),
+        std.sys.IoError { .. } => fail Invalid { message: "could not read ~/.config/$name/config.toml" },
+        std.Malformed { .. } => fail Invalid { message: "invalid UTF-8 in ~/.config/$name/config.toml" },
+    }
+    toml.parse(text) catch {
+        toml.Error { .. } => fail Invalid { message: "invalid TOML in ~/.config/$name/config.toml" },
+    }
+}

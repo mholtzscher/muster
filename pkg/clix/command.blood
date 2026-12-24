@@ -1,0 +1,68 @@
+namespace clix
+
+pub fn root(move name: str, move help: str, version: str) -> Spec {
+    Spec { cli: cli.with_version(cli.root(move name, move help), version), keys: [], numbers: [] }
+}
+
+pub fn sub<T: clix.internal.Group>(mut s: Spec, cmd: cli.CmdId, move name: str, move help: str) {
+    let child = cli.sub(mut s.cli, cmd, move name, move help)
+    clix.internal.Group.spec<T>(mut s, child, "")
+}
+
+pub fn selected(m: cli.Matches, cmd: cli.CmdId, name: str) -> bool {
+    m.spec.command_name(cli.chosen(m, cmd)) == name
+}
+
+pub fn path(parent: str, field: str) -> str {
+    if parent.is_empty() { field.clone() } else { "$parent.$field" }
+}
+
+pub fn add_positional(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move label: str) {
+    let _ = cli.arg(mut s.cli, cmd, path.replace(".", "_"), .One, cli.Attrs {
+        help, role: .Positional { value_name: label },
+    })
+}
+
+pub fn add_value(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move label: str, numeric: bool) {
+    let name = path.replace(".", "_")
+    if numeric { s.numbers.push((cmd, name.clone())) }
+    s.keys.push((cmd, name.clone()))
+    let _ = cli.arg(mut s.cli, cmd, move name, .Maybe, cli.Attrs {
+        help, role: .Option { value_name: label },
+    })
+}
+
+pub fn add_switch(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move negative_help: str,
+    paired: bool, conflict: str) {
+    let name = path.replace(".", "_")
+    let conflicts: Vec<str> = []
+    if !conflict.is_empty() { conflicts.push(conflict.replace(".", "_")) }
+    if paired {
+        s.keys.push((cmd, name.clone()))
+        conflicts.push("no_$name")
+    }
+    let _ = cli.arg(mut s.cli, cmd, name.clone(), .Flag, cli.Attrs { help, opts: cli.ArgOptions { conflicts } })
+    if paired {
+        if negative_help.is_empty() { negative_help = "Disable --${name.replace("_", "-")}." }
+        let _ = cli.arg(mut s.cli, cmd, "no_$name", .Flag, cli.Attrs { help: negative_help })
+    }
+}
+
+pub fn present(m: cli.Matches, cmd: cli.CmdId, path: str) -> bool {
+    cli.count_hits(m, cmd, path.replace(".", "_")) > 0
+}
+
+pub fn positional(m: cli.Matches, cmd: cli.CmdId, path: str) -> str {
+    let values = cli.texts(m, cmd, path.replace(".", "_"))
+    values[0].clone()
+}
+
+priv fn read_option<T: cli.Value>(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<T> fails { cli.Usage } {
+    let texts = cli.texts(m, cmd, name)
+    if texts.is_empty() { return .None }
+    try {
+        .Some(T.read(move texts)?)
+    } catch {
+        cli.ValueError { text, expected, .. } => fail cli.invalid(m, cmd, name, text, expected, ""),
+    }
+}

@@ -1,72 +1,66 @@
 namespace muster
 
-priv fn parse_options(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
-    resolve_options(parse(args)?)?
-}
-
-priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
-    provide { std.sys.MemFs, std.sys.Env.Test } { parse_options(args)? }
-}
-
-test "user defaults" {
-    let opts = parse_isolated(argv(["user", "Test-user"]))?
-    assert opts.target is .User("Test-user")
-    assert opts.mode is .Sync
-    assert opts.directory == "."
-    assert opts.jobs == 4
-    assert !opts.verbose && !opts.include_archived
-}
-
-test "jobs accepts the largest u64" {
-    let opts = parse_isolated(argv(["user", "a", "--jobs", "18446744073709551615"]))?
-    assert opts.jobs == std.u64.MAX
-}
-
-test "organization flags and mode selection" {
-    let opts = parse_isolated(argv(["org", "Example", "--dir", "a b", "--jobs", "1",
-        "--verbose", "--include-archived", "--clone-only"]))?
-    assert opts.target is .Org("Example")
-    assert opts.mode is .CloneOnly
-    assert opts.directory == "a b"
-    assert opts.jobs == 1
-    assert opts.verbose && opts.include_archived
-    assert parse_isolated(argv(["user", "u", "--force-update"]))?.mode is .ForceUpdate
-}
-
 test "settings merge per key and explicit defaults win" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
-        assert parse_options(argv(["user", "a"]))?.jobs == 4
+        assert parse(argv(["user", "a"]))?.jobs == 4
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
         std.sys.write_text("/home/test/.config/muster/config.toml",
-            "dir = 'file'\njobs = 7\nverbose = true\ninclude_archived = false\nforce_update = true")?
-        let file = parse_options(argv(["org", "a"]))?
+            "dir = 'file'\njobs = 7\nverbose = true\ninclude_archived = false")?
+        let file = parse(argv(["org", "a"]))?
         assert file.directory == "file" && file.jobs == 7
         assert file.verbose && !file.include_archived && file.mode is .Sync
         std.sys.Env.Test.set("MUSTER_DIR", "env")
         std.sys.Env.Test.set("MUSTER_VERBOSE", "false")
         std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
-        let env = parse_options(argv(["user", "a"]))?
+        let env = parse(argv(["user", "a"]))?
         assert env.directory == "env" && env.jobs == 7
         assert !env.verbose && env.include_archived
         std.sys.Env.Test.set("MUSTER_JOBS", "9")
-        let mixed = parse_options(argv(["org", "a", "--verbose", "--no-include-archived"]))?
+        let mixed = parse(argv(["org", "a", "--verbose", "--no-include-archived"]))?
         assert mixed.jobs == 9 && mixed.verbose && !mixed.include_archived
         std.sys.Env.Test.set("MUSTER_VERBOSE", "true")
         std.sys.Env.Test.set("MUSTER_JOBS", "bad")
-        let flags = parse_options(argv(["user", "a", "--jobs", "4", "--dir", ".", "--no-verbose"]))?
+        let flags = parse(argv(["user", "a", "--jobs", "4", "--dir", ".", "--no-verbose"]))?
         assert flags.jobs == 4 && flags.directory == "." && !flags.verbose
     }
 }
 
 priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { RunError } {
     try {
-        let _ = parse_options(argv(words))?
+        let _ = parse(argv(words))?
         ""
     } catch {
         RunError.InvalidOptions(message) => message.clone(),
-        cli.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
+        clix.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
         _ => ?,
+    }
+}
+
+test "TOML cannot supply a login or select a safety mode" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        for key in ["clone_only", "force_update"] {
+            std.sys.write_text("/home/test/.config/muster/config.toml",
+                "login = 'other'\n$key = true\njobs = 8")?
+            assert parse_error(["org"])? == "usage"
+            let opts = parse(argv(["org", "owner"]))?
+            assert opts.target is .Org("owner") && opts.mode is .Sync && opts.jobs == 8
+        }
+    }
+}
+
+test "environment cannot supply a login or select a safety mode" {
+    for key in ["MUSTER_CLONE_ONLY", "MUSTER_FORCE_UPDATE"] {
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Env.Test.set("MUSTER_LOGIN", "other")
+            std.sys.Env.Test.set(key, "true")
+            std.sys.Env.Test.set("MUSTER_JOBS", "8")
+            assert parse_error(["user"])? == "usage"
+            let opts = parse(argv(["user", "owner"]))?
+            assert opts.target is .User("owner") && opts.mode is .Sync && opts.jobs == 8
+        }
     }
 }
 
@@ -84,7 +78,7 @@ test "invalid winners and malformed files fail before sync" {
         let path = "/home/test/.config/muster/config.toml"
         std.sys.write_text(path, "jobs = -1\nverbose = 'invalid'")?
         assert parse_error(["org", "a"])? == "verbose must be a boolean in config.toml"
-        assert parse_options(argv(["user", "a", "--verbose"]))?.jobs == 2
+        assert parse(argv(["user", "a", "--verbose"]))?.jobs == 2
         std.sys.write_text(path, "jobs = [")?
         assert parse_error(["user", "a", "--jobs", "1"])? == "invalid TOML in ~/.config/muster/config.toml"
         assert parse_error(["org", "--help"])? == "help"
@@ -100,7 +94,7 @@ test "only winning TOML values must have the declared types" {
         for value in ["['repos']", "[]", "{}", "42"] {
             std.sys.write_text(path, "dir = $value")?
             assert parse_error(["user", "a"])? == "dir must be a string in config.toml"
-            assert parse_options(argv(["org", "a", "--dir", "cli"]))?.directory == "cli"
+            assert parse(argv(["org", "a", "--dir", "cli"]))?.directory == "cli"
         }
         std.sys.write_text(path, "dir = ''")?
         assert parse_error(["org", "a"])? == "dir must not be empty"
@@ -111,12 +105,12 @@ test "only winning TOML values must have the declared types" {
         std.sys.write_text(path, "include_archived = 1")?
         assert parse_error(["user", "a"])? == "include_archived must be a boolean in config.toml"
         std.sys.write_text(path, "dir = []\njobs = {}\nverbose = 'true'\ninclude_archived = 1")?
-        let defaults = parse_options(argv(["user", "a", "--dir", ".", "--jobs", "4",
+        let defaults = parse(argv(["user", "a", "--dir", ".", "--jobs", "4",
             "--no-verbose", "--no-include-archived"]))?
         assert defaults.directory == "." && defaults.jobs == 4 && !defaults.verbose && !defaults.include_archived
         std.sys.Env.Test.set("MUSTER_DIR", "env")
         std.sys.Env.Test.set("MUSTER_JOBS", "3")
-        let opts = parse_options(argv(["org", "a", "--no-verbose", "--include-archived"]))?
+        let opts = parse(argv(["org", "a", "--no-verbose", "--include-archived"]))?
         assert opts.directory == "env" && opts.jobs == 3 && !opts.verbose && opts.include_archived
     }
 }

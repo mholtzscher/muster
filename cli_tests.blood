@@ -10,65 +10,87 @@ priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     args
 }
 
-test "parse preserves omitted and explicit overrides" {
-    let user = parse(argv(["user", "Test-user"]))?
-    assert user.target is .User("Test-user") && user.mode is .Sync
-    assert user.settings.dir is .None && user.settings.jobs is .None
-    assert user.settings.verbose is .None && user.settings.include_archived is .None
-    let org = parse(argv(["org", "a", "--dir", ".", "--jobs", "4", "--no-verbose",
-        "--no-include-archived", "--force-update"]))?
-    assert org.target is .Org("a") && org.mode is .ForceUpdate
-    assert org.settings.dir is .Some(".") && org.settings.jobs is .Some(4)
-    assert org.settings.verbose is .Some(false) && org.settings.include_archived is .Some(false)
+priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { clix.Usage, RunError } {
+    provide { std.sys.MemFs, std.sys.Env.Test } { parse(args)? }
 }
 
-priv fn rejected(args: Vec<std.bytes.Bytes>) -> bool {
+test "user defaults" {
+    let opts = parse_isolated(argv(["user", "Test-user"]))?
+    assert opts.target is .User("Test-user")
+    assert opts.mode is .Sync
+    assert opts.directory == "."
+    assert opts.jobs == 4
+    assert !opts.verbose && !opts.include_archived
+}
+
+test "jobs accepts the largest u64" {
+    let opts = parse_isolated(argv(["user", "a", "--jobs", "18446744073709551615"]))?
+    assert opts.jobs == std.u64.MAX
+}
+
+test "organization flags and mode selection" {
+    let opts = parse_isolated(argv(["org", "Example", "--dir", "a b", "--jobs", "1",
+        "--verbose", "--include-archived", "--clone-only"]))?
+    assert opts.target is .Org("Example")
+    assert opts.mode is .CloneOnly
+    assert opts.directory == "a b"
+    assert opts.jobs == 1
+    assert opts.verbose && opts.include_archived
+    assert parse_isolated(argv(["user", "u", "--force-update"]))?.mode is .ForceUpdate
+}
+
+priv fn usage_error(args: Vec<std.bytes.Bytes>) -> bool fails { RunError } {
     try {
-        let _ = parse(args)?
+        let _ = parse_isolated(args)?
         false
     } catch {
-        cli.Usage { code, .. } => code == 2,
-        RunError.InvalidOptions(_) => true,
-        RunError.MissingTool(_) => false,
-        RunError.AuthenticationFailed(_) => false,
-        RunError.DiscoveryFailed(_) => false,
-        RunError.InvalidDestination(_) => false,
-        RunError.OutputFailed(_) => false,
+        clix.Usage { code, .. } => code == 2,
+        _ => ?,
     }
 }
 
-test "invalid arguments" {
-    assert rejected(argv([]))
-    assert rejected(argv(["org"]))
-    assert rejected(argv(["team", "x"]))
+test "invalid logins fail option validation" {
     for login in ["", "../owner", "a--b", "a-", "a b"] {
-        assert rejected(argv(["user", login.clone()]))
+        let invalid = try {
+            let _ = parse_isolated(argv(["user", login.clone()]))?
+            false
+        } catch {
+            RunError.InvalidOptions(message) => message == "invalid GitHub login",
+            _ => ?,
+        }
+        assert invalid
     }
+}
+
+test "malformed arguments return usage code 2" {
+    assert usage_error(argv([]))?
+    assert usage_error(argv(["org"]))?
+    assert usage_error(argv(["team", "x"]))?
     for flag in ["--update", "--no-update", "--yes", "--unknown", "--dir", "--jobs"] {
-        assert rejected(argv(["org", "a", flag.clone()]))
+        assert usage_error(argv(["org", "a", flag.clone()]))?
     }
     for n in ["-1", "18446744073709551616", "two"] {
-        assert rejected(argv(["user", "a", "--jobs", n.clone()]))
+        assert usage_error(argv(["user", "a", "--jobs", n.clone()]))?
     }
-    assert rejected(argv(["org", "a", "--force-update", "--clone-only"]))
-    assert rejected(argv(["user", "a", "--no-verbose", "--verbose"]))
-    assert rejected(argv(["org", "a", "--include-archived", "--no-include-archived"]))
-    assert rejected(argv(["org", "a", "--clone-only", "--force-update"]))
-    assert rejected(argv(["user", "a", "--verbose", "--no-verbose"]))
-    assert rejected(argv(["org", "a", "--no-include-archived", "--include-archived"]))
+    assert usage_error(argv(["org", "a", "--force-update", "--clone-only"]))?
+    assert usage_error(argv(["user", "a", "--no-verbose", "--verbose"]))?
+    assert usage_error(argv(["org", "a", "--include-archived", "--no-include-archived"]))?
+    assert usage_error(argv(["org", "a", "--clone-only", "--force-update"]))?
+    assert usage_error(argv(["user", "a", "--verbose", "--no-verbose"]))?
+    assert usage_error(argv(["org", "a", "--no-include-archived", "--include-archived"]))?
     let args = argv(["org", "a", "--dir"])
     let bad = std.bytes.Bytes.new()
     bad.push_byte(255)
     args.push(move bad)
-    assert rejected(args)
+    assert usage_error(args)?
 }
 
 priv fn help_warns(words: Vec<str>) -> bool {
     try {
-        let _ = parse(argv(words))?
+        let _ = parse_isolated(argv(words))?
         false
     } catch {
-        cli.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&
+        clix.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&
             message.contains("without prompting"),
         RunError.InvalidOptions(_) => false,
         RunError.MissingTool(_) => false,
