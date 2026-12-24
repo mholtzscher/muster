@@ -1,0 +1,70 @@
+namespace clix
+
+priv fn claim(mut seen: Map<str, str>, kind: str, name: str, path: str) fails { std.meta.Refused } {
+    if seen.lookup(name) is .Some(other) {
+        fail std.meta.Refused { field: path.clone(), reason: "$kind collision '$name': $other and $path" }
+    }
+    seen.insert(name.clone(), path.clone())
+}
+
+priv struct Names {
+    command: bool,
+    fields: Map<str, str>,
+    env: Map<str, str>,
+    flags: Map<str, str>,
+}
+
+priv fn validate_names(s: std.meta.Schema, def: std.meta.Def, parent: str,
+    move active: Vec<u64>, mut seen: Names) fails { std.meta.Refused } {
+    if active.contains(def.id) {
+        fail std.meta.Refused { field: parent.clone(), reason: "recursive options schema: cycle at $parent" }
+    }
+    active.push(def.id)
+    let .Struct { fields, linear: false } = s.defs[def.id].shape else {
+        fail std.meta.Refused { field: parent.clone(), reason: "unsupported options type: expected a struct" }
+    }
+    for f in fields {
+        let key = path(parent, f.name)
+        let ty = s.types[f.ty.id]
+        let cli_only = std.meta.attr_bool(f.attrs, "cli_only")?
+        let positional = std.meta.attr_bool(f.attrs, "positional")?
+        for attr in f.attrs {
+            let valid = match attr.key {
+                "positive" => ty is .Scalar { kind: .U64 },
+                "cli_only" | "conflicts" => ty is .Bool,
+                "negative_help" => ty is .Bool && !cli_only,
+                "positional" => ty is .Str,
+                "value_name" => ty is .Str || ty is .Scalar { kind: .U64 },
+                _ => false,
+            }
+            if !valid { fail std.meta.Refused { field: key, reason: "unsupported field attribute: ${attr.key}" } }
+        }
+        if ty is .Named { def: child, args } && args.is_empty() {
+            validate_names(s, child, key, active.clone(), mut seen)?
+            continue
+        }
+        match ty {
+            .Str | .Bool | .Scalar { kind: .U64 } => (),
+            _ => fail std.meta.Refused { field: key, reason: "expected str, bool, u64 or an options struct; unsupported type" },
+        }
+        let name = key.replace(".", "_")
+        claim(mut seen.fields, "flat field", name, key)?
+        // A Command schema cannot see an Options field's attributes. Its child
+        // derive validates those fields; check cross-group aliases on the built spec.
+        let nested = seen.command && def.id != s.target.id
+        if positional || (nested && f.default is .Required) { continue }
+        if cli_only {
+            match f.default {
+                .Required | .Literal(.Bool(false)) => (),
+                _ => fail std.meta.Refused { field: key, reason: "CLI-only switches must default to false" },
+            }
+        }
+        if !cli_only { claim(mut seen.env, "environment", std.text.ascii_upper_str(name), key)? }
+        let long = name.replace("_", "-")
+        claim(mut seen.flags, "flag", "--$long", key)?
+        if ty is .Bool && !cli_only && !(nested && f.default is .Literal(.Bool(false))) {
+            claim(mut seen.flags, "flag", "--no-$long", key)?
+            claim(mut seen.fields, "flat field", "no_$name", key)?
+        }
+    }
+}

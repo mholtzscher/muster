@@ -1,0 +1,126 @@
+namespace muster
+
+test "settings merge per key and explicit defaults win" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        assert parse(argv(["user", "a"]))?.jobs == 4
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "dir = 'file'\njobs = 7\nverbose = true\ninclude_archived = false")?
+        let file = parse(argv(["org", "a"]))?
+        assert file.directory == "file" && file.jobs == 7
+        assert file.verbose && !file.include_archived && file.mode is .Sync
+        std.sys.Env.Test.set("MUSTER_DIR", "env")
+        std.sys.Env.Test.set("MUSTER_VERBOSE", "false")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
+        let env = parse(argv(["user", "a"]))?
+        assert env.directory == "env" && env.jobs == 7
+        assert !env.verbose && env.include_archived
+        std.sys.Env.Test.set("MUSTER_JOBS", "9")
+        let mixed = parse(argv(["org", "a", "--verbose", "--no-include-archived"]))?
+        assert mixed.jobs == 9 && mixed.verbose && !mixed.include_archived
+        std.sys.Env.Test.set("MUSTER_VERBOSE", "true")
+        std.sys.Env.Test.set("MUSTER_JOBS", "bad")
+        let flags = parse(argv(["user", "a", "--jobs", "4", "--dir", ".", "--no-verbose"]))?
+        assert flags.jobs == 4 && flags.directory == "." && !flags.verbose
+    }
+}
+
+priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { RunError } {
+    try {
+        let _ = parse(argv(words))?
+        ""
+    } catch {
+        RunError.InvalidOptions(message) => message.clone(),
+        clix.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
+        _ => ?,
+    }
+}
+
+test "TOML cannot supply a login or select a safety mode" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        for key in ["clone_only", "force_update"] {
+            std.sys.write_text("/home/test/.config/muster/config.toml",
+                "login = 'other'\n$key = true\njobs = 8")?
+            assert parse_error(["org"])? == "usage"
+            let opts = parse(argv(["org", "owner"]))?
+            assert opts.target is .Org("owner") && opts.mode is .Sync && opts.jobs == 8
+        }
+    }
+}
+
+test "environment cannot supply a login or select a safety mode" {
+    for key in ["MUSTER_CLONE_ONLY", "MUSTER_FORCE_UPDATE"] {
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Env.Test.set("MUSTER_LOGIN", "other")
+            std.sys.Env.Test.set(key, "true")
+            std.sys.Env.Test.set("MUSTER_JOBS", "8")
+            assert parse_error(["user"])? == "usage"
+            let opts = parse(argv(["user", "owner"]))?
+            assert opts.target is .User("owner") && opts.mode is .Sync && opts.jobs == 8
+        }
+    }
+}
+
+test "invalid winners and malformed files fail before sync" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert parse_error(["user", "a", "--jobs", "0"])? == "jobs must be positive"
+        assert parse_error(["org", "a", "--dir", ""])? == "dir must not be empty"
+        std.sys.Env.Test.set("MUSTER_JOBS", "0")
+        assert parse_error(["user", "a"])? == "jobs must be positive"
+        std.sys.Env.Test.set("MUSTER_JOBS", "bad")
+        assert parse_error(["org", "a"])? == "jobs must be a positive integer"
+        std.sys.Env.Test.set("MUSTER_JOBS", "2")
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "jobs = -1\nverbose = 'invalid'")?
+        assert parse_error(["org", "a"])? == "verbose must be a boolean in config.toml"
+        assert parse(argv(["user", "a", "--verbose"]))?.jobs == 2
+        std.sys.write_text(path, "jobs = [")?
+        assert parse_error(["user", "a", "--jobs", "1"])? == "invalid TOML in ~/.config/muster/config.toml"
+        assert parse_error(["org", "--help"])? == "help"
+        assert parse_error(["--version"])? == "help"
+    }
+}
+
+test "only winning TOML values must have the declared types" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        for value in ["['repos']", "[]", "{}", "42"] {
+            std.sys.write_text(path, "dir = $value")?
+            assert parse_error(["user", "a"])? == "dir must be a string in config.toml"
+            assert parse(argv(["org", "a", "--dir", "cli"]))?.directory == "cli"
+        }
+        std.sys.write_text(path, "dir = ''")?
+        assert parse_error(["org", "a"])? == "dir must not be empty"
+        std.sys.write_text(path, "jobs = -1")?
+        assert parse_error(["org", "a"])? == "jobs must be positive"
+        std.sys.write_text(path, "jobs = '4'")?
+        assert parse_error(["org", "a"])? == "jobs must be an integer in config.toml"
+        std.sys.write_text(path, "include_archived = 1")?
+        assert parse_error(["user", "a"])? == "include_archived must be a boolean in config.toml"
+        std.sys.write_text(path, "dir = []\njobs = {}\nverbose = 'true'\ninclude_archived = 1")?
+        let defaults = parse(argv(["user", "a", "--dir", ".", "--jobs", "4",
+            "--no-verbose", "--no-include-archived"]))?
+        assert defaults.directory == "." && defaults.jobs == 4 && !defaults.verbose && !defaults.include_archived
+        std.sys.Env.Test.set("MUSTER_DIR", "env")
+        std.sys.Env.Test.set("MUSTER_JOBS", "3")
+        let opts = parse(argv(["org", "a", "--no-verbose", "--include-archived"]))?
+        assert opts.directory == "env" && opts.jobs == 3 && !opts.verbose && opts.include_archived
+    }
+}
+
+test "selected settings are type checked before domain constraints" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let args: Vec<str> = ["user", "a", "--jobs", "0"]
+        std.sys.Env.Test.set("MUSTER_VERBOSE", "bad")
+        assert parse_error(args)? == "MUSTER_VERBOSE must be a boolean"
+        std.sys.Env.Test.set("MUSTER_VERBOSE", "false")
+        assert parse_error(args)? == "jobs must be positive"
+    }
+}

@@ -1,0 +1,136 @@
+namespace clix
+
+@derive(clix.Options)
+priv struct Http {
+    /// Host to connect to.
+    host: str = "localhost",
+    retries: u64 = 3,
+    keep_alive: bool = true,
+}
+
+@derive(clix.Options)
+priv struct Region {
+    http: Http,
+}
+
+@derive(clix.Command)
+@clix.Command(name: "test-app")
+priv struct App {
+    debug: bool = false,
+    east: Region,
+    west: Region,
+}
+
+priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
+    let args: Vec<std.bytes.Bytes> = []
+    for word in words {
+        let arg = std.bytes.Bytes.new()
+        arg.push_str(word)
+        args.push(move arg)
+    }
+    args
+}
+
+priv fn write_config(text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/test/.config/test-app")?
+    std.sys.write_text("/home/test/.config/test-app/config.toml", text)?
+}
+
+priv fn invalid(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { clix.Usage } {
+    try {
+        let _ = clix.parse_bytes<App>(argv(words))?
+        ""
+    } catch {
+        clix.Invalid { message } => message.clone(),
+        _ => ?,
+    }
+}
+
+test "flags, environment, file and defaults resolve independently in reused options" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("debug = true\n[east.http]\nhost = 'file'\nretries = 7\n[west.http]\nhost = 'west'")?
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_HOST", "env")
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_RETRIES", "9")
+        std.sys.Env.Test.set("TEST_APP_WEST_HTTP_KEEP_ALIVE", "false")
+        let app = clix.parse_bytes<App>(argv(["--east-http-host", "cli", "--no-debug"]))?
+        assert !app.debug
+        assert app.east.http.host == "cli" && app.east.http.retries == 9
+        assert app.west.http.host == "west" && app.west.http.retries == 3
+        assert app.east.http.keep_alive && !app.west.http.keep_alive
+    }
+}
+
+test "malformed TOML fails even when the flag overrides the broken key" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("debug = [")?
+        assert invalid(["--debug"])?.contains("config.toml")
+    }
+}
+
+test "only the winning source is type checked for each leaf" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("[east.http]\nhost = 42\nretries = {}")?
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_HOST", "env")
+        assert invalid([])?.contains("east.http.retries")
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_RETRIES", "bad")
+        assert invalid([])?.contains("TEST_APP_EAST_HTTP_RETRIES")
+        let app = clix.parse_bytes<App>(argv(["--east-http-retries", "3"]))?
+        assert app.east.http.host == "env" && app.east.http.retries == 3
+    }
+}
+
+test "a scalar parent is invalid until every descendant is overridden" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("[east]\nhttp = 42")?
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_HOST", "env")
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_RETRIES", "8")
+        assert invalid([])?.contains("east.http")
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_KEEP_ALIVE", "false")
+        let app = clix.parse<App>()?
+        assert app.east.http.host == "env" && app.east.http.retries == 8
+        assert !app.east.http.keep_alive && app.west.http.host == "localhost"
+    }
+}
+
+priv fn usage(words: Vec<str>) -> Option<clix.Usage> needs { std.sys.Env, std.sys.Fs } fails { clix.Invalid } {
+    try {
+        let _ = clix.parse_bytes<App>(argv(words))?
+        .None
+    } catch {
+        clix.Usage { code, message } => .Some(clix.Usage { code: code, message: message.clone() }),
+        _ => ?,
+    }
+}
+
+test "invalid retry flag takes precedence over malformed TOML" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("[east.http]\nretries = [")?
+        let .Some(err) = usage(["--east-http-retries", "bad"])? else {
+            assert false
+            return
+        }
+        assert err.code == 2 && err.message.contains("retries")
+        assert invalid(["--east-http-retries", "5"])?.contains("config.toml")
+    }
+}
+
+test "help preserves nested field docs and opposing flags conflict in either order" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let .Some(help) = usage(["--help"])? else {
+            assert false
+            return
+        }
+        assert help.code == 0 && help.message.contains("Host to connect to.")
+        assert help.message.contains("--east-http-host") && help.message.contains("--west-http-host")
+        assert !clix.parse_bytes<App>(argv(["--no-east-http-keep-alive"]))?.east.http.keep_alive
+        std.sys.Env.Test.set("TEST_APP_EAST_HTTP_KEEP_ALIVE", "false")
+        assert clix.parse_bytes<App>(argv(["--east-http-keep-alive"]))?.east.http.keep_alive
+        assert usage(["--east-http-keep-alive", "--no-east-http-keep-alive"])? is .Some(clix.Usage { code: 2, .. })
+        assert usage(["--no-east-http-keep-alive", "--east-http-keep-alive"])? is .Some(clix.Usage { code: 2, .. })
+    }
+}

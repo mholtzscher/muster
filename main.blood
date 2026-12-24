@@ -4,7 +4,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
     std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let args = std.os.args_bytes()
     let options = parse(args) catch {
-        cli.Usage { message, code, .. } => {
+        clix.Usage { message, code, .. } => {
             let text = if message.ends_with("\n") { message } else { "$message\n" }
             if code == 0 {
                 stdout(text)?

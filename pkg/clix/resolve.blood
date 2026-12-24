@@ -1,0 +1,73 @@
+namespace clix
+
+// Borrow each table along the path. A missing key supplies no value; a scalar
+// where the next table is needed is an error at that parent.
+priv fn lookup(file: toml.Value, path: str, start: u64) -> Option<view toml.Value> fails { Invalid } {
+    let .Table(entries) = file else {
+        let parent = if start == 0 { "" } else { path[0..start - 1].clone() }
+        fail Invalid { message: "$parent must be a table in config.toml" }
+    }
+    let end = path.find_from(".", start) ?? path.len()
+    for i in 0..entries.len() {
+        if entries[i].key == path[start..end] {
+            if end == path.len() { return .Some(entries[i].value) }
+            return lookup(entries[i].value, path, end + 1)?
+        }
+    }
+    .None
+}
+
+priv fn env_name(src: Sources, path: str) -> str {
+    "${src.prefix}${std.text.ascii_upper_str(path.replace(".", "_"))}"
+}
+
+pub fn resolve_str(m: cli.Matches, cmd: cli.CmdId, src: Sources, path: str, fallback: str) -> str
+    fails { cli.Usage, Invalid } {
+    if read_option<str>(m, cmd, path.replace(".", "_"))? is .Some(value) { return value }
+    if src.env.lookup(env_name(src, path)) is .Some(value) { return value }
+    let .Some(raw) = lookup(src.file, path, 0)? else { return fallback.clone() }
+    let .Str(value) = raw else { fail Invalid { message: "$path must be a string in config.toml" } }
+    value.clone()
+}
+
+pub fn resolve_bool(m: cli.Matches, cmd: cli.CmdId, src: Sources, path: str, fallback: bool) -> bool
+    fails { Invalid } {
+    if present(m, cmd, path) { return true }
+    if present(m, cmd, "no_$path") { return false }
+    let name = env_name(src, path)
+    if src.env.lookup(name) is .Some(raw) {
+        let .Some(value) = config.parse_bool(raw) else {
+            fail Invalid { message: "$name must be a boolean" }
+        }
+        return value
+    }
+    let .Some(raw) = lookup(src.file, path, 0)? else { return fallback }
+    let .Bool(value) = raw else { fail Invalid { message: "$path must be a boolean in config.toml" } }
+    value
+}
+
+pub fn resolve_u64(mut src: Sources, path: str, fallback: u64, positive: bool) -> u64 fails { Invalid } {
+    let value = number(src, path, fallback, positive)?
+    if positive && value == 0 && src.zero.is_none() { src.zero = .Some(path.clone()) }
+    value
+}
+
+priv fn number(src: Sources, path: str, fallback: u64, positive: bool) -> u64 fails { Invalid } {
+    if src.numbers.lookup(path.replace(".", "_")) is .Some(value) { return value }
+    let name = env_name(src, path)
+    if src.env.lookup(name) is .Some(raw) {
+        return std.num.parse_u64(raw) catch {
+            std.Malformed { .. } | std.Overflow { .. } => {
+                let message = if positive { "$path must be a positive integer" } else { "$name must be an integer" }
+                fail Invalid { message }
+            },
+        }
+    }
+    let .Some(raw) = lookup(src.file, path, 0)? else { return fallback }
+    let .Int(value) = raw else { fail Invalid { message: "$path must be an integer in config.toml" } }
+    if value < 0 {
+        let message = if positive { "$path must be positive" } else { "$path must be nonnegative" }
+        fail Invalid { message }
+    }
+    value.to_u64()
+}
