@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0](https://github.com/mholtzscher/muster/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* **cli:** load sync preferences from environment variables and TOML ([#15](https://github.com/mholtzscher/muster/issues/15)) ([95affa1](https://github.com/mholtzscher/muster/commit/95affa12e16fc8827d75b39af9db22136a6546af))
+* **clix:** derive CLI arguments and configuration from one schema ([#16](https://github.com/mholtzscher/muster/issues/16)) ([9873f71](https://github.com/mholtzscher/muster/commit/9873f71546e7238def31209c96b606f70aef1ab5))
+* **update:** explain why file safety checks block updates ([#13](https://github.com/mholtzscher/muster/issues/13)) ([18e1d61](https://github.com/mholtzscher/muster/commit/18e1d61d2b48563c28114bfa3c0c228650234765))
+
 ## [0.4.0](https://github.com/mholtzscher/muster/compare/v0.3.0...v0.4.0) (2026-12-23)
 
 
