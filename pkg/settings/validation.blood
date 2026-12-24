@@ -1,0 +1,23 @@
+namespace settings
+
+priv fn claim(mut seen: Map<str, str>, kind: str, name: str, path: str) fails { std.meta.Refused } {
+    if seen.lookup(name) is .Some(other) {
+        fail std.meta.Refused { field: path.clone(), reason: "$kind collision '$name': $other and $path" }
+    }
+    seen.insert(name.clone(), path.clone())
+}
+
+priv fn validate_names(s: std.meta.Schema, leaves: Vec<Leaf>) fails { std.meta.Refused } {
+    let fields: Map<str, str> = Map.new()
+    let env: Map<str, str> = Map.new()
+    let flags: Map<str, str> = Map.new()
+    for leaf in leaves {
+        claim(mut fields, "flat field", leaf.name, leaf.path)?
+        claim(mut env, "environment", leaf.env, leaf.path)?
+        let long = leaf.name.replace("_", "-")
+        claim(mut flags, "flag", "--$long", leaf.path)?
+        if s.types[leaf.ty.id] is .Bool {
+            claim(mut flags, "flag", "--no-$long", leaf.path)?
+        }
+    }
+}

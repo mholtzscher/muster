@@ -1,0 +1,61 @@
+namespace settings
+
+pub enum Error {
+    InvalidEnv { name: str, expected: str },
+    InvalidFile { path: str, expected: str },
+    NegativeInteger { path: str },
+}
+
+// Borrow each table along the path. A missing key supplies no value; a scalar
+// where the next table is needed is an error at that parent.
+priv fn lookup(file: toml.Value, path: str, start: u64) -> Option<view toml.Value> fails { Error } {
+    let .Table(entries) = file else {
+        let parent = if start == 0 { "" } else { path[0..start - 1].clone() }
+        fail .InvalidFile { path: parent, expected: "table" }
+    }
+    let end = path.find_from(".", start) ?? path.len()
+    for i in 0..entries.len() {
+        if entries[i].key == path[start..end] {
+            if end == path.len() { return .Some(entries[i].value) }
+            return lookup(entries[i].value, path, end + 1)?
+        }
+    }
+    .None
+}
+
+pub fn resolve_str(flag: Option<str>, name: str, file: toml.Value, path: str, fallback: str) -> str
+    needs { std.sys.Env } fails { Error } {
+    if flag is .Some(value) { return value.clone() }
+    if std.sys.Env.var(name) is .Some(value) { return value }
+    let .Some(raw) = lookup(file, path, 0)? else { return fallback.clone() }
+    let .Str(value) = raw else { fail .InvalidFile { path: path.clone(), expected: "string" } }
+    value.clone()
+}
+
+pub fn resolve_bool(flag: Option<bool>, name: str, file: toml.Value, path: str, fallback: bool) -> bool
+    needs { std.sys.Env } fails { Error } {
+    if flag is .Some(value) { return value }
+    if std.sys.Env.var(name) is .Some(raw) {
+        let .Some(value) = config.parse_bool(raw) else {
+            fail .InvalidEnv { name: name.clone(), expected: "boolean" }
+        }
+        return value
+    }
+    let .Some(raw) = lookup(file, path, 0)? else { return fallback }
+    let .Bool(value) = raw else { fail .InvalidFile { path: path.clone(), expected: "boolean" } }
+    value
+}
+
+pub fn resolve_u64(flag: Option<u64>, name: str, file: toml.Value, path: str, fallback: u64) -> u64
+    needs { std.sys.Env } fails { Error } {
+    if flag is .Some(value) { return value }
+    if std.sys.Env.var(name) is .Some(raw) {
+        return std.num.parse_u64(raw) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail .InvalidEnv { name: name.clone(), expected: "integer" },
+        }
+    }
+    let .Some(raw) = lookup(file, path, 0)? else { return fallback }
+    let .Int(value) = raw else { fail .InvalidFile { path: path.clone(), expected: "integer" } }
+    if value < 0 { fail .NegativeInteger { path: path.clone() } }
+    value.to_u64()
+}

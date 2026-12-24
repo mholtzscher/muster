@@ -1,0 +1,61 @@
+namespace settings
+
+priv struct Leaf {
+    owner: std.meta.Def,
+    field: str,
+    name: str,
+    path: str,
+    env: str,
+    ty: std.meta.Ty,
+    help: str,
+    negative_help: str,
+    label: str,
+}
+
+priv fn walk(mut b: std.meta.Builder, s: std.meta.Schema, def: std.meta.Def, prefix: str,
+    parent: str, move active: Vec<u64>, mut leaves: Vec<Leaf>) -> std.meta.Expr fails { std.meta.Refused } {
+    if active.contains(def.id) {
+        fail std.meta.Refused { field: parent.clone(), reason: "recursive settings schema: cycle at $parent" }
+    }
+    active.push(def.id)
+    let .Struct { fields, linear: false } = s.defs[def.id].shape else {
+        fail std.meta.Refused { field: parent.clone(), reason: "unsupported settings type: expected a struct" }
+    }
+    let inits: Vec<std.meta.FieldInit> = []
+    for field in fields {
+        let path = if parent.is_empty() { field.name.clone() } else { "$parent.${field.name}" }
+        let value = match s.types[field.ty.id] {
+            .Named { def: child, args } if args.is_empty() => {
+                let nested = walk(mut b, s, child, prefix, path, active.clone(), mut leaves)?
+                if !std.meta.has_impl(s, field.ty) {
+                    fail std.meta.Refused { field: path, reason: "nested settings struct requires @derive(settings.Resolve)" }
+                }
+                nested
+            },
+            .Str | .Bool | .Scalar { kind: .U64 } => {
+                let name = path.replace(".", "_")
+                let env = "$prefix${std.text.ascii_upper_str(name)}"
+                let label = std.meta.attr_str(field.attrs, "value_name", "")?
+                let (fallback, text, reader) = literal(mut b, s, field, path)?
+                let help = if s.types[field.ty.id] is .Bool && text == "false" {
+                    field.doc.clone()
+                } else {
+                    "${field.doc} [default: $text]"
+                }
+                let negative_help = if s.types[field.ty.id] is .Bool {
+                    std.meta.attr_str(field.attrs, "negative_help", "Disable --${name.replace("_", "-")}.")?
+                } else { "" }
+                let flags = std.meta.param(mut b, 0)
+                let flag = std.meta.field_expr(mut b, flags, name)
+                let file = std.meta.param(mut b, 1)
+                let expr: std.meta.Expr = quote { $reader($flag, $env, $file, $path, $fallback)? }
+                leaves.push(Leaf { owner: def, field: field.name.clone(), name, path, env, ty: field.ty,
+                    help, negative_help, label })
+                expr
+            },
+            _ => fail std.meta.Refused { field: path, reason: "expected str, bool, u64 or a settings struct; unsupported type" },
+        }
+        inits.push(std.meta.FieldInit { name: field.name.clone(), value })
+    }
+    std.meta.quote_record(mut b, def, inits)
+}

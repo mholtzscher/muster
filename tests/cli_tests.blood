@@ -122,6 +122,14 @@ test "help without tools" {
             assert text.split("usage:").len() == 2
             assert text.contains("usage: muster ")
             if !sub.is_empty() {
+                let options = text.replace("<", "").replace(">", "")
+                assert options.contains("--dir path destination root. [default: .]")
+                assert options.contains("--jobs n maximum concurrent repository jobs. [default: 4]")
+                assert text.contains("--verbose show current and skipped repositories.")
+                assert text.contains("--include-archived include archived repositories.")
+                assert text.contains("--no-verbose disable verbose output.")
+                assert text.contains("--no-include-archived exclude archived repositories.")
+                assert !text.contains("[default: false]")
                 assert text.contains("--force-update")
                 assert text.contains("local commit")
                 let warning = text.replace("without a ", "without ").replace("no a ", "no ").replace("confirmation", "prompt")
@@ -162,7 +170,7 @@ test "config defaults yield to environment and explicit flags" {
     }
 }
 
-test "malformed config blocks discovery but leaves help available" {
+test "malformed config blocks discovery but leaves help and version available" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close() ?? ()
@@ -172,6 +180,7 @@ test "malformed config blocks discovery but leaves help available" {
         std.sys.write_text("$home/.config/muster/config.toml", "jobs = [")?
         let _ = invoke(home, ["org", "team"], "", 2)?
         assert std.text.lower(invoke(home, ["org", "--help"], "", 0)?).contains("usage:")
+        assert !invoke(home, ["--version"], "", 0)?.trim().is_empty()
         assert !std.sys.Fs.exists("$home/calls")?
         assert entries("$home/work")?.is_empty()
     }

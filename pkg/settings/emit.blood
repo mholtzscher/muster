@@ -1,0 +1,76 @@
+namespace settings
+
+priv fn emit_flags(move b: std.meta.Builder, s: std.meta.Schema, leaves: Vec<Leaf>,
+    body: std.meta.Expr) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let option = std.meta.declared_use(s, "std.Option")?
+    let command = std.meta.declared_use(s, "cli.Command")?
+    let docs = std.meta.declared_use(s, "settings.internal.Help")?
+    let lookup: std.meta.Expr = quote { "" }
+    let add_opt = std.meta.declared_use(s, "settings.add_option")?
+    let add_bool = std.meta.declared_use(s, "settings.add_switch")?
+    let read_opt = std.meta.declared_use(s, "settings.read_option")?
+    let read_bool = std.meta.declared_use(s, "settings.read_switch")?
+    let fields: Vec<std.meta.StructField> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    let stmts: Vec<std.meta.Expr> = []
+    for leaf in leaves {
+        let name = leaf.name.clone()
+        let ty = leaf.ty
+        let field = leaf.field
+        let help: std.meta.Expr = if leaf.owner.id == s.target.id {
+            let text = leaf.help
+            let key = std.meta.param(mut b, 0)
+            lookup = quote { if $key == $field { $text } else { $lookup } }
+            quote { $text }
+        } else {
+            let owner = std.meta.named_ty(mut b, leaf.owner)
+            quote { $docs.field_help::<$owner>($field) }
+        }
+        let label = leaf.label
+        let optional = std.meta.push_ty(mut b, .Named { def: option, args: [ty] })
+        // The parent Command checks these spellings when flattening the struct.
+        // The runtime spec keeps two separate keys so decode can reject both.
+        let attrs: Vec<std.meta.Attr> = []
+        if s.types[ty.id] is .Bool {
+            let negative = "no-${name.replace("_", "-")}"
+            attrs.push(std.meta.Attr { by: command, args: [
+                std.meta.AttrArg { key: "alias", value: .Str(negative) },
+            ] })
+        }
+        fields.push(std.meta.StructField { name: name.clone(), ty: optional, attrs })
+        let spec = std.meta.param(mut b, 0)
+        let cmd = std.meta.param(mut b, 1)
+        let matches = std.meta.param(mut b, 0)
+        let id = std.meta.param(mut b, 1)
+        let value: std.meta.Expr = if s.types[ty.id] is .Bool {
+            let negative_help = leaf.negative_help
+            stmts.push(quote { $add_bool(mut $spec, $cmd, $name, $help, $negative_help) })
+            quote { $read_bool($matches, $id, $name)? }
+        } else {
+            stmts.push(quote { $add_opt(mut $spec, $cmd, $name, $help, $label) })
+            quote { $read_opt::<$ty>($matches, $id, $name)? }
+        }
+        inits.push(std.meta.FieldInit { name, value })
+    }
+    let title = s.defs[s.target.id].name
+    let header: std.meta.Expr = quote { cli.Header { name: $title } }
+    let spec = std.meta.block_stmts(mut b, stmts)
+    let decode = std.meta.quote_record(mut b, std.meta.emitted_def(0), inits)
+    let flags = std.meta.push_ty(mut b, .Emitted { item: 0 })
+    let target = std.meta.named_ty(mut b, s.target)
+    let file = std.meta.named_ty(mut b, std.meta.declared_use(s, "toml.Value")?)
+    let env = std.meta.named_ty(mut b, std.meta.declared_use(s, "std.sys.Env")?)
+    std.meta.items(b, [
+        .Struct { name: "${title}.Flags", fields },
+        .Impl { trait_def: command, self_type: flags, fns: [
+            std.meta.ImplFn { name: "header", overflow: .Default, body: header },
+            std.meta.ImplFn { name: "spec", overflow: .Default, body: spec },
+            std.meta.ImplFn { name: "decode", overflow: .Default, body: decode },
+        ] },
+        .Impl { trait_def: docs, self_type: target, fns: [
+            std.meta.ImplFn { name: "field_help", overflow: .Default, body: lookup },
+        ] },
+        .Fn { name: "${title}.resolve", params: [read_param("flags", flags), read_param("file", file)],
+            return_type: target, needs: [env], overflow: .Default, body },
+    ])
+}

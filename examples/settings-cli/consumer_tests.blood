@@ -1,0 +1,148 @@
+namespace settings_cli
+
+priv fn inspect(words: Vec<str>) -> Flags fails { cli.Usage } {
+    let command = std.bytes.Bytes.new()
+    command.push_str("inspect")
+    let args: Vec<std.bytes.Bytes> = [move command]
+    for word in words {
+        let arg = std.bytes.Bytes.new()
+        arg.push_str(word)
+        args.push(move arg)
+    }
+    parse(args)?
+}
+
+test "omitted overrides stay absent even for leaves with defaults" {
+    let flags = inspect(["api", "--quiet"])?
+    assert flags.service == "api"
+    assert flags.quiet && !flags.verbose
+    assert flags.overrides.east_http_keep_alive is .None
+    assert flags.overrides.east_http_retries is .None
+    assert flags.overrides.east_http_host is .None
+    assert flags.overrides.west_http_keep_alive is .None
+    assert flags.overrides.west_http_retries is .None
+    assert flags.overrides.west_http_host is .None
+}
+
+test "shared HTTP schema decodes independently alongside a positional and mode" {
+    let flags = inspect(["api", "--east-http-keep-alive", "--west-http-retries", "0",
+        "--east-http-host", "east.example", "--verbose", "--no-west-http-keep-alive",
+        "--east-http-retries", "3", "--west-http-host", "west.example"])?
+    assert flags.service == "api"
+    assert flags.verbose && !flags.quiet
+    assert flags.overrides.east_http_keep_alive is .Some(true)
+    assert flags.overrides.west_http_keep_alive is .Some(false)
+    assert flags.overrides.east_http_retries is .Some(3)
+    assert flags.overrides.west_http_retries is .Some(0)
+    assert flags.overrides.east_http_host is .Some("east.example")
+    assert flags.overrides.west_http_host is .Some("west.example")
+}
+
+test "negative switch leaves the sibling branch untouched" {
+    let flags = inspect(["api", "--no-east-http-keep-alive"])?
+    assert flags.overrides.east_http_keep_alive is .Some(false)
+    assert flags.overrides.west_http_keep_alive is .None
+}
+
+test "inspect help includes generated names and leaf documentation" {
+    let help = try {
+        let _ = inspect(["--help"])?
+        ""
+    } catch {
+        cli.Usage { code, message, .. } => {
+            assert code == 0
+            message
+        },
+    }
+    assert help.contains("--east-http-keep-alive")
+    assert help.contains("--no-west-http-keep-alive")
+    assert help.contains("Reuse HTTP connections.")
+    assert help.contains("Disable --east-http-keep-alive.")
+    assert help.contains("Retry failed requests.")
+    assert help.contains("Host to contact.")
+}
+
+priv fn rejected(words: Vec<str>) -> bool {
+    try {
+        let _ = inspect(words)?
+        false
+    } catch {
+        cli.Usage { code, .. } => code == 2,
+    }
+}
+
+test "opposite settings and CLI modes conflict in either order" {
+    assert rejected(["api", "--east-http-keep-alive", "--no-east-http-keep-alive"])
+    assert rejected(["api", "--no-east-http-keep-alive", "--east-http-keep-alive"])
+    assert rejected(["api", "--quiet", "--verbose"])
+    assert rejected(["api", "--verbose", "--quiet"])
+}
+
+test "each region starts with the HTTP literal defaults" {
+    provide { std.sys.Env.Test } {
+        let flags = inspect(["api"])?
+        let app = App.resolve(flags.overrides, .Table([]))?
+        assert app.east.http.keep_alive && app.west.http.keep_alive
+        assert app.east.http.retries == 3 && app.west.http.retries == 3
+        assert app.east.http.host == "localhost" && app.west.http.host == "localhost"
+    }
+}
+
+test "CLI environment TOML and defaults win independently across repeated regions" {
+    provide { std.sys.Env.Test } {
+        let file = toml.parse("[east.http]\nkeep_alive = true\nretries = 7\nhost = 'east.example'\n[west.http]\nretries = 0\n")?
+        std.sys.Env.Test.set("APP_EAST_HTTP_KEEP_ALIVE", "invalid")
+        std.sys.Env.Test.set("APP_EAST_HTTP_RETRIES", "12")
+        std.sys.Env.Test.set("APP_WEST_HTTP_HOST", "west.example")
+        let flags = inspect(["api", "--no-east-http-keep-alive"])?
+        let app = App.resolve(flags.overrides, file)?
+        assert !app.east.http.keep_alive
+        assert app.east.http.retries == 12
+        assert app.east.http.host == "east.example"
+        assert app.west.http.keep_alive
+        assert app.west.http.retries == 0
+        assert app.west.http.host == "west.example"
+    }
+}
+
+test "invalid environment messages name the variable and required type" {
+    provide { std.sys.Env.Test } {
+        let flags = inspect(["api"])?
+        std.sys.Env.Test.set("APP_EAST_HTTP_RETRIES", "many")
+        let .Err(retries) = (try App.resolve(flags.overrides, .Table([]))) else { assert false; return }
+        assert describe_error(retries) == "APP_EAST_HTTP_RETRIES must be an integer"
+        std.sys.Env.Test.set("APP_EAST_HTTP_RETRIES", "3")
+        std.sys.Env.Test.set("APP_EAST_HTTP_KEEP_ALIVE", "invalid")
+        let .Err(keep_alive) = (try App.resolve(flags.overrides, .Table([]))) else { assert false; return }
+        assert describe_error(keep_alive) == "APP_EAST_HTTP_KEEP_ALIVE must be a boolean"
+    }
+}
+
+test "explicit default masks invalid environment and negative TOML winners" {
+    provide { std.sys.Env.Test } {
+        let file = toml.parse("[west.http]\nretries = -1")?
+        let omitted = inspect(["api"])?
+        assert (try App.resolve(omitted.overrides, file)) is .Err(.NegativeInteger { path: "west.http.retries" })
+        std.sys.Env.Test.set("APP_WEST_HTTP_RETRIES", "many")
+        assert (try App.resolve(omitted.overrides, file)) is .Err(.InvalidEnv { name: "APP_WEST_HTTP_RETRIES", .. })
+        let flags = inspect(["api", "--west-http-retries", "3"])?
+        assert App.resolve(flags.overrides, file)?.west.http.retries == 3
+    }
+}
+
+test "scalar parent fails until every descendant has a higher priority value" {
+    provide { std.sys.Env.Test } {
+        for source in ["east = 1\n[west.http]\nhost = 'west.example'", "[east]\nhttp = false\n[west.http]\nhost = 'west.example'"] {
+            let file = toml.parse(source)?
+            let partial = inspect(["api", "--no-east-http-keep-alive"])?
+            std.sys.Env.Test.set("APP_EAST_HTTP_RETRIES", "9")
+            assert (try App.resolve(partial.overrides, file)) is .Err(.InvalidFile { .. })
+            let complete = inspect(["api", "--no-east-http-keep-alive", "--east-http-host", "east.example"])?
+            let app = App.resolve(complete.overrides, file)?
+            assert !app.east.http.keep_alive
+            assert app.east.http.retries == 9
+            assert app.east.http.host == "east.example"
+            assert app.west.http.host == "west.example"
+        }
+    }
+}

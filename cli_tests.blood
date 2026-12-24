@@ -10,38 +10,21 @@ priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     args
 }
 
-priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
-    provide { std.sys.MemFs, std.sys.Env.Test } { parse(args)? }
-}
-
-test "user defaults" {
-    let opts = parse_isolated(argv(["user", "Test-user"]))?
-    assert opts.target is .User("Test-user")
-    assert opts.mode is .Sync
-    assert opts.directory == "."
-    assert opts.jobs == 4
-    assert !opts.verbose && !opts.include_archived
-}
-
-test "jobs accepts the largest u64" {
-    let opts = parse_isolated(argv(["user", "a", "--jobs", "18446744073709551615"]))?
-    assert opts.jobs == std.u64.MAX
-}
-
-test "organization flags and mode selection" {
-    let opts = parse_isolated(argv(["org", "Example", "--dir", "a b", "--jobs", "1",
-        "--verbose", "--include-archived", "--clone-only"]))?
-    assert opts.target is .Org("Example")
-    assert opts.mode is .CloneOnly
-    assert opts.directory == "a b"
-    assert opts.jobs == 1
-    assert opts.verbose && opts.include_archived
-    assert parse_isolated(argv(["user", "u", "--force-update"]))?.mode is .ForceUpdate
+test "parse preserves omitted and explicit overrides" {
+    let user = parse(argv(["user", "Test-user"]))?
+    assert user.target is .User("Test-user") && user.mode is .Sync
+    assert user.settings.dir is .None && user.settings.jobs is .None
+    assert user.settings.verbose is .None && user.settings.include_archived is .None
+    let org = parse(argv(["org", "a", "--dir", ".", "--jobs", "4", "--no-verbose",
+        "--no-include-archived", "--force-update"]))?
+    assert org.target is .Org("a") && org.mode is .ForceUpdate
+    assert org.settings.dir is .Some(".") && org.settings.jobs is .Some(4)
+    assert org.settings.verbose is .Some(false) && org.settings.include_archived is .Some(false)
 }
 
 priv fn rejected(args: Vec<std.bytes.Bytes>) -> bool {
     try {
-        let _ = parse_isolated(args)?
+        let _ = parse(args)?
         false
     } catch {
         cli.Usage { code, .. } => code == 2,
@@ -64,10 +47,12 @@ test "invalid arguments" {
     for flag in ["--update", "--no-update", "--yes", "--unknown", "--dir", "--jobs"] {
         assert rejected(argv(["org", "a", flag.clone()]))
     }
-    for n in ["0", "-1", "18446744073709551616", "two"] {
+    for n in ["-1", "18446744073709551616", "two"] {
         assert rejected(argv(["user", "a", "--jobs", n.clone()]))
     }
-    assert rejected(argv(["org", "a", "--dir", ""]))
+    assert rejected(argv(["org", "a", "--force-update", "--clone-only"]))
+    assert rejected(argv(["user", "a", "--no-verbose", "--verbose"]))
+    assert rejected(argv(["org", "a", "--include-archived", "--no-include-archived"]))
     assert rejected(argv(["org", "a", "--clone-only", "--force-update"]))
     assert rejected(argv(["user", "a", "--verbose", "--no-verbose"]))
     assert rejected(argv(["org", "a", "--no-include-archived", "--include-archived"]))
@@ -78,89 +63,9 @@ test "invalid arguments" {
     assert rejected(args)
 }
 
-test "settings merge per key and explicit defaults win" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.Test.set("HOME", "/home/test")
-        assert parse(argv(["user", "a"]))?.jobs == 4
-        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
-        std.sys.write_text("/home/test/.config/muster/config.toml",
-            "dir = 'file'\njobs = 7\nverbose = true\ninclude_archived = false\nforce_update = true")?
-        let file = parse(argv(["org", "a"]))?
-        assert file.directory == "file" && file.jobs == 7
-        assert file.verbose && !file.include_archived && file.mode is .Sync
-        std.sys.Env.Test.set("MUSTER_DIR", "env")
-        std.sys.Env.Test.set("MUSTER_VERBOSE", "false")
-        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
-        let env = parse(argv(["user", "a"]))?
-        assert env.directory == "env" && env.jobs == 7
-        assert !env.verbose && env.include_archived
-        std.sys.Env.Test.set("MUSTER_JOBS", "9")
-        let mixed = parse(argv(["org", "a", "--verbose", "--no-include-archived"]))?
-        assert mixed.jobs == 9 && mixed.verbose && !mixed.include_archived
-        std.sys.Env.Test.set("MUSTER_VERBOSE", "true")
-        std.sys.Env.Test.set("MUSTER_JOBS", "bad")
-        let flags = parse(argv(["user", "a", "--jobs", "4", "--dir", ".", "--no-verbose"]))?
-        assert flags.jobs == 4 && flags.directory == "." && !flags.verbose
-    }
-}
-
-priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { RunError } {
-    try {
-        let _ = parse(argv(words))?
-        ""
-    } catch {
-        RunError.InvalidOptions(message) => message.clone(),
-        cli.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
-        _ => ?,
-    }
-}
-
-test "invalid winners and malformed files fail before sync" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.Test.set("MUSTER_JOBS", "0")
-        assert parse_error(["user", "a"])? == "jobs must be positive"
-        std.sys.Env.Test.set("MUSTER_JOBS", "bad")
-        assert parse_error(["org", "a"])? == "jobs must be a positive integer"
-        std.sys.Env.Test.set("MUSTER_JOBS", "2")
-        std.sys.Env.Test.set("HOME", "/home/test")
-        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
-        let path = "/home/test/.config/muster/config.toml"
-        std.sys.write_text(path, "jobs = -1\nverbose = 'invalid'")?
-        assert parse_error(["org", "a"])? == "verbose must be a boolean in config.toml"
-        assert parse(argv(["user", "a", "--verbose"]))?.jobs == 2
-        std.sys.write_text(path, "jobs = [")?
-        assert parse_error(["user", "a", "--jobs", "1"])? == "invalid TOML in ~/.config/muster/config.toml"
-        assert parse_error(["org", "--help"])? == "help"
-        assert parse_error(["--version"])? == "help"
-    }
-}
-
-test "only winning TOML values must have the declared types" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.Test.set("HOME", "/home/test")
-        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
-        let path = "/home/test/.config/muster/config.toml"
-        for value in ["['repos']", "[]", "{}", "42"] {
-            std.sys.write_text(path, "dir = $value")?
-            assert parse_error(["user", "a"])? == "dir must be a string in config.toml"
-            assert parse(argv(["org", "a", "--dir", "cli"]))?.directory == "cli"
-        }
-        std.sys.write_text(path, "dir = ''")?
-        assert parse_error(["org", "a"])? == "dir must not be empty"
-        std.sys.write_text(path, "jobs = '4'")?
-        assert parse_error(["org", "a"])? == "jobs must be an integer in config.toml"
-        std.sys.write_text(path, "include_archived = 1")?
-        assert parse_error(["user", "a"])? == "include_archived must be a boolean in config.toml"
-        std.sys.write_text(path, "dir = []\njobs = {}\nverbose = 'true'\ninclude_archived = 1")?
-        std.sys.Env.Test.set("MUSTER_DIR", "env")
-        std.sys.Env.Test.set("MUSTER_JOBS", "3")
-        let opts = parse(argv(["org", "a", "--no-verbose", "--include-archived"]))?
-        assert opts.directory == "env" && opts.jobs == 3 && !opts.verbose && opts.include_archived
-    }
-}
 priv fn help_warns(words: Vec<str>) -> bool {
     try {
-        let _ = parse_isolated(argv(words))?
+        let _ = parse(argv(words))?
         false
     } catch {
         cli.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&

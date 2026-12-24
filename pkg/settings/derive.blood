@@ -1,0 +1,42 @@
+namespace settings
+
+pub struct ResolveAttrs {
+    prefix: str = "",
+    value_name: str = "",
+    negative_help: str = "",
+}
+
+/// Blood reflects documentation only on the immediate derive target.
+/// Each declaring type supplies the help for its own leaves.
+pub trait settings.internal.Help {
+    fn field_help(name: str) -> str;
+}
+
+/// Derive T.Flags for use inside a cli.Command and T.resolve for typed settings.
+/// Every nested settings struct must also use @derive(settings.Resolve) so it
+/// can supply its own field documentation for CLI help.
+/// Omitted flags remain absent until resolution checks the environment,
+/// the TOML document and finally the field's literal default.
+@deriver(
+    settings.derive_resolve,
+    attrs: settings.ResolveAttrs,
+    outputs: ["struct {T}.Flags", "impl cli.Command for {T}.Flags", "impl settings.internal.Help for {T}", "fn {T}.resolve"],
+    uses: [std.Option, cli.Command, settings.internal.Help, settings.add_option, settings.add_switch,
+        settings.read_switch, settings.read_option, toml.Value, std.sys.Env,
+        settings.resolve_str, settings.resolve_bool, settings.resolve_u64],
+)
+pub trait Resolve {}
+
+@budget(max_steps: 1000000)
+pub fn derive_resolve(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let leaves: Vec<Leaf> = []
+        let b = std.meta.builder(s)
+        let prefix = std.meta.attr_str(std.meta.def_attrs(s, s.target), "prefix", "")?
+        let body = walk(mut b, s, s.target, prefix, "", [], mut leaves)?
+        validate_names(s, leaves)?
+        emit_flags(move b, s, leaves, body)?
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}

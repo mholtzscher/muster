@@ -1,0 +1,31 @@
+namespace settings
+
+pub fn add_option(mut s: cli.Spec, cmd: cli.CmdId, move name: str, move help: str, move label: str) {
+    let _ = cli.arg(mut s, cmd, move name, .Maybe, cli.Attrs {
+        help, role: .Option { value_name: label },
+    })
+}
+
+// Distinct match keys preserve both occurrences for order-independent conflict checks.
+pub fn add_switch(mut s: cli.Spec, cmd: cli.CmdId, name: str, move help: str, move negative_help: str) {
+    let _ = cli.arg(mut s, cmd, name.clone(), .Flag, cli.Attrs { help })
+    let _ = cli.arg(mut s, cmd, "no_$name", .Flag, cli.Attrs { help: negative_help })
+}
+
+pub fn read_switch(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<bool> fails { cli.Usage } {
+    let negative = "no_$name"
+    let on = cli.count_hits(m, cmd, name) > 0
+    let off = cli.count_hits(m, cmd, negative) > 0
+    if on && off { fail cli.conflicts_of(m, cmd, [name.clone(), negative]) }
+    if on || off { .Some(on) } else { .None }
+}
+
+pub fn read_option<T: cli.Value>(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<T> fails { cli.Usage } {
+    let texts = cli.texts(m, cmd, name)
+    if texts.is_empty() { return .None }
+    try {
+        .Some(T.read(move texts)?)
+    } catch {
+        cli.ValueError { text, expected, .. } => fail cli.invalid(m, cmd, name, text, expected, ""),
+    }
+}

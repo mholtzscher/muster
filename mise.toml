@@ -20,7 +20,7 @@ run = "blood pkg fetch"
 [tasks.build]
 description = "Build ./muster"
 depends = ["fetch"]
-run = "blood build -o muster"
+run = "blood build muster.main -o muster"
 
 [tasks.check]
 description = "Type-check the Blood package"
@@ -48,12 +48,27 @@ run = [
     "blood lint",
 ]
 
+[tasks.settings]
+shell = "sh -c"
+description = "Build the settings consumer and check invalid schemas"
+depends = ["fetch"]
+run = [
+    '''
+    set -eu
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    blood build settings_cli.main -o "$tmp/settings-cli"
+    ''',
+    "sh fixtures/settings-invalid/check.sh",
+]
+
 [tasks.verify]
 description = "Test, check, lint, build and run offline integration tests"
 run = [
     { task = "test" },
     { task = "check" },
     { task = "lint" },
+    { task = "settings" },
     { task = "integration" },
 ]
 

@@ -3,7 +3,7 @@ namespace muster
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
     std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let args = std.os.args_bytes()
-    let options = parse(args) catch {
+    let invocation = parse(args) catch {
         cli.Usage { message, code, .. } => {
             let text = if message.ends_with("\n") { message } else { "$message\n" }
             if code == 0 {
@@ -17,6 +17,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
         },
         _ => ?,
     }
+    let options = resolve_options(invocation)?
     let report = sync(options)?
     stdout("${render_summary(report)}\n")?
     exit_status(report)

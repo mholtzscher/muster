@@ -1,0 +1,14 @@
+namespace settings_cli
+
+@derive(settings.Resolve)
+pub struct Nested {
+    pub b: u64 = 1,
+}
+
+@derive(settings.Resolve)
+pub struct App {
+    pub a_b: u64 = 2,
+    pub a: Nested,
+}
+
+pub fn main() {}

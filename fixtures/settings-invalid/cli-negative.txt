@@ -1,0 +1,23 @@
+namespace settings_cli
+
+@derive(settings.Resolve)
+pub struct App {
+    pub cache: bool = true,
+}
+
+@derive(cli.Command)
+@cli.Command(name: "settings-cli")
+priv enum Args {
+    Inspect { options: Flags },
+}
+
+@derive(cli.Command)
+priv struct Flags {
+    @cli.Command(positional: true)
+    service: str,
+    /// Disable caching.
+    no_cache: bool,
+    overrides: App.Flags,
+}
+
+pub fn main() {}

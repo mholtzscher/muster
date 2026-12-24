@@ -1,0 +1,23 @@
+namespace settings
+
+priv fn literal(mut b: std.meta.Builder, s: std.meta.Schema, field: std.meta.Field, path: str)
+    -> (std.meta.Expr, str, std.meta.Def) fails { std.meta.Refused } {
+    let value = match field.default {
+        .Required => fail std.meta.Refused { field: path.clone(), reason: "expected a literal default; default is missing" },
+        .Computed => fail std.meta.Refused { field: path.clone(), reason: "expected a literal default; computed default is unsupported" },
+        .Literal(v) => v,
+    }
+    let ty = s.types[field.ty.id]
+    match value {
+        .Str(text) if ty is .Str => (quote { $text }, text.clone(), std.meta.declared_use(s, "settings.resolve_str")?),
+        .Bool(on) if ty is .Bool => (quote { $on }, if on { "true" } else { "false" }, std.meta.declared_use(s, "settings.resolve_bool")?),
+        .Int { high: 0, low: n } | .U64(n) if ty is .Scalar { kind: .U64 } => {
+            (quote { $n }, "$n", std.meta.declared_use(s, "settings.resolve_u64")?)
+        },
+        _ => fail std.meta.Refused { field: path.clone(), reason: "expected a matching literal default" },
+    }
+}
+
+priv fn read_param(move name: str, ty: std.meta.Ty) -> std.meta.ParamSig {
+    std.meta.ParamSig { name, ty, convention: .Read, attrs: [], refined: .None }
+}

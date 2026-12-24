@@ -1,0 +1,57 @@
+namespace muster
+
+@derive(settings.Resolve)
+@settings.Resolve(prefix: "MUSTER_")
+pub struct Settings {
+    /// Destination root.
+    @settings.Resolve(value_name: "PATH")
+    dir: str = ".",
+    /// Maximum concurrent repository jobs.
+    @settings.Resolve(value_name: "N")
+    jobs: u64 = 4,
+    /// Show current and skipped repositories.
+    @settings.Resolve(negative_help: "Disable verbose output.")
+    verbose: bool = false,
+    /// Include archived repositories.
+    @settings.Resolve(negative_help: "Exclude archived repositories.")
+    include_archived: bool = false,
+}
+
+priv fn read_settings() -> toml.Value needs { std.sys.Env, std.sys.Fs } fails { RunError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .Table([]) }
+    if home.is_empty() { return .Table([]) }
+    let path = std.path.join(home, ".config/muster/config.toml")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Table([]),
+        std.sys.IoError { .. } => fail .InvalidOptions("could not read ~/.config/muster/config.toml"),
+        std.Malformed { .. } => fail .InvalidOptions("invalid UTF-8 in ~/.config/muster/config.toml"),
+    }
+    toml.parse(text) catch {
+        toml.Error { .. } => fail .InvalidOptions("invalid TOML in ~/.config/muster/config.toml"),
+    }
+}
+
+priv fn resolve_options(invocation: Invocation) -> Options needs { std.sys.Env, std.sys.Fs } fails { RunError } {
+    let file = read_settings()?
+    let values = Settings.resolve(invocation.settings, file) catch {
+        settings.Error.InvalidEnv { name, expected } => {
+            if expected == "integer" { fail .InvalidOptions("jobs must be a positive integer") }
+            fail .InvalidOptions("$name must be a $expected")
+        },
+        settings.Error.InvalidFile { path, expected } => {
+            let article = if expected == "integer" { "an" } else { "a" }
+            fail .InvalidOptions("$path must be $article $expected in config.toml")
+        },
+        settings.Error.NegativeInteger { path } => fail .InvalidOptions("$path must be positive"),
+    }
+    if values.dir.is_empty() { fail .InvalidOptions("dir must not be empty") }
+    let .Some(jobs) = JobCount.check(values.jobs) else { fail .InvalidOptions("jobs must be positive") }
+    Options {
+        target: invocation.target.clone(),
+        mode: invocation.mode,
+        directory: move values.dir,
+        jobs,
+        verbose: values.verbose,
+        include_archived: values.include_archived,
+    }
+}

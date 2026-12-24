@@ -1,0 +1,8 @@
+Package {
+    name: "settings_cli"
+    entry: "settings_cli.main"
+    deps: [
+        Dep { name: "settings", caps: [.Env, .Fs] }
+        Dep { name: "toml", source: .Blood }
+    ]
+}
