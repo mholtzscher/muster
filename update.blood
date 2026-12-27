@@ -16,13 +16,49 @@ priv fn probe_text(repo: LocalClone, args: Vec<str>, move reason: muster.SafetyR
     muster.checked_text(.Git, args, repo.path) catch { d => fail probe_error(d, move reason) }
 }
 
-priv fn require_disabled(repo: LocalClone, setting: muster.CheckoutSetting) -> ()
+priv fn setting_enabled(repo: LocalClone, setting: muster.CheckoutSetting) -> bool
     needs { std.sys.Process } fails { ProbeError } {
     let args: Vec<str> = ["config", "--bool", "--default=false", "--get", setting.key()]
-    if probe_text(repo, args, .ConfigFailed(setting))? != "false\n" { fail .Blocked(.SettingEnabled(setting)) }
+    probe_text(repo, args, .ConfigFailed(setting))? != "false\n"
 }
 
-priv fn update_layout(repo: LocalClone, prepared: bool) -> ()
+priv struct CaseCheck {
+    enabled: bool,
+    seen: Map<str, str>,
+    issue: Option<muster.SafetyReason>,
+}
+
+priv fn path_has_non_ascii(path: str) -> bool {
+    for i in 0..path.len() {
+        if path.byte(i) >= 128 { return true }
+    }
+    false
+}
+
+// Case-insensitive filesystems alias paths that differ only by ASCII case.
+// Reject non-ASCII names and any prefix whose original spelling conflicts.
+priv fn check_case_path(mut check: CaseCheck, path: str) {
+    if !check.enabled || check.issue.is_some() { return }
+    if path_has_non_ascii(path) {
+        check.issue = .Some(.NonAsciiPath(path.clone()))
+        return
+    }
+    for i in 1..=path.len() {
+        if i < path.len() && path.byte(i) != 47 { continue }
+        let prefix = path[0..i].clone()
+        let key = std.text.ascii_lower_str(prefix)
+        if check.seen.lookup(key) is .Some(previous) {
+            if previous != prefix {
+                check.issue = .Some(.CaseAmbiguity(prefix))
+                return
+            }
+        } else {
+            check.seen.insert(move key, move prefix)
+        }
+    }
+}
+
+priv fn update_layout(repo: LocalClone, prepared: bool) -> CaseCheck
     needs { std.sys.Fs, std.sys.Process } fails { ProbeError } {
     if probe_text(repo, ["rev-parse", "--git-dir"], .GitDirFailed)? != ".git\n" { fail .Blocked(.UnsupportedLayout) }
     let entries = std.sys.Fs.list(std.path.join(repo.path, ".git")) catch {
@@ -43,28 +79,34 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> ()
     if names.contains("MERGE_MSG") { fail .Blocked(.MergeMessage) }
     if names.contains("index.lock") { fail .Blocked(.IndexLock) }
     if !prepared && names.contains("HEAD.lock") { fail .Blocked(.HeadLock) }
-    require_disabled(repo, .SparseCheckout)?
-    require_disabled(repo, .IgnoreCase)?
+    if setting_enabled(repo, .SparseCheckout)? { fail .Blocked(.SparseCheckoutEnabled) }
+    let ignore_case = setting_enabled(repo, .IgnoreCase)?
     let index = probe_text(repo, ["ls-files", "-v", "--stage", "-z"], .IndexFailed)?
+    let check = CaseCheck { enabled: ignore_case, seen: Map.new(), issue: .None }
     for record in index.split("\0") {
         if record.is_empty() { continue }
         if !record.starts_with("H ") { fail .Blocked(.UnsupportedIndex) }
+        let tab = record.find("\t") catch { NotFound { .. } => fail .Blocked(.UnsupportedIndex) }
         if record.starts_with("H 160000 ") {
-            let tab = record.find("\t") catch { NotFound { .. } => fail .Blocked(.UnsupportedIndex) }
             fail .Blocked(.Submodule(record[tab + 1..record.len()].clone()))
         }
+        if ignore_case {
+            check_case_path(mut check, record[tab + 1..record.len()].clone())
+        }
     }
+    check
 }
 
 // Tree entries catch a local file blocking a directory. Check ancestors
 // separately for a target leaf replacing a local directory.
-priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
+priv fn update_collisions_checked(tree: str, others: str, mut check: CaseCheck) -> muster.OverwriteSafety {
     let leaves: Set<str> = Set.new()
     let directories: Set<str> = Set.new()
     for record in tree.split("\0") {
         if record.is_empty() { continue }
         let tab = record.find("\t") catch { NotFound { .. } => return .Indeterminate(.MalformedTree) }
         let name = record[tab + 1..record.len()].clone()
+        check_case_path(mut check, name)
         if record.starts_with("040000 tree ") {
             let _ = directories.insert(move name)
         } else if record.starts_with("100644 blob ") || record.starts_with("100755 blob ") || record.starts_with("120000 blob ") {
@@ -78,6 +120,7 @@ priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
     for file in others.split("\0") {
         if file.is_empty() { continue }
         let name = if file.ends_with("/") { file[0..file.len() - 1].clone() } else { file.clone() }
+        check_case_path(mut check, name)
         let hit = directories.contains(name) || leaves.contains(name)
         for i in 0..name.len() {
             if name.byte(i) == 47 && leaves.contains(name[0..i]) {
@@ -87,25 +130,63 @@ priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
         }
         if hit { collisions.push(move name) }
     }
-    if collisions.is_empty() { .Safe } else { .Collision(move collisions) }
+    if !collisions.is_empty() { return .Collision(move collisions) }
+    match check.issue {
+        .Some(reason) => .Indeterminate(reason.clone()),
+        .None => .Safe,
+    }
+}
+
+// ls-files --others omits directories, including empty and nested ones.
+// Walk directories only, skipping metadata and symlinks; list errors fail closed.
+priv fn check_case_directories(repo_path: str, mut check: CaseCheck) -> bool
+    needs { std.sys.Fs } {
+    let pending: Vec<str> = [""]
+    loop {
+        let .Ok(current) = try pending.pop() else { break }
+        let path = std.path.join(repo_path, current)
+        let entries = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return false }
+        for entry in entries {
+            if entry.name.eq_ignore_ascii_case(".git") || !(entry.kind is .Dir) { continue }
+            let relative = if current.is_empty() { entry.name.clone() } else { "$current/${entry.name}" }
+            check_case_path(mut check, relative)
+            if check.issue.is_some() { return true }
+            pending.push(move relative)
+        }
+    }
+    true
 }
 
 priv fn update_probe(repo: LocalClone, plan: muster.UpdatePlan, prepared: bool) -> muster.OverwriteSafety
     needs { std.sys.Fs, std.sys.Process } fails { ProbeError } {
-    update_layout(repo, prepared)?
+    let case_check = update_layout(repo, prepared)?
     let target = plan.target_commit.value
     let tree = probe_text(repo, ["ls-tree", "-rtz", target.clone()], .TreeFailed)?
     // No --exclude-standard: even a successful read-tree dry run can
     // overlook ignored files, including descendants of ignored directories.
-    let listing = muster.capture(.Git, ["ls-files", "--others", "-z"], repo.path) catch {
+    // On case-insensitive repositories, ignoreCase hides on-disk case-only renames.
+    let listing_args: Vec<str> = if case_check.enabled {
+        ["-c", "core.ignoreCase=false", "ls-files", "--others", "-z"]
+    } else {
+        ["ls-files", "--others", "-z"]
+    }
+    let listing = muster.capture(.Git, listing_args, repo.path) catch {
         d => fail probe_error(d, .ListingFailed),
     }
     // Unreadable directories can be skipped with only a warning.
     if !(listing.status is .Code { code: 0 }) { return .Indeterminate(.ListingFailed) }
     if !listing.stderr.is_empty() { return .Indeterminate(.ListingWarning) }
     let others = std.text.from_utf8(listing.stdout) catch { std.Malformed { .. } => return .Indeterminate(.InvalidListing) }
-    let safety = update_collisions(tree, others)
+    let safety = update_collisions_checked(tree, others, mut case_check)
     if safety is .Safe {
+        if case_check.enabled {
+            if !check_case_directories(repo.path, mut case_check) {
+                return .Indeterminate(.ListingFailed)
+            }
+            if case_check.issue is .Some(reason) {
+                return .Indeterminate(reason.clone())
+            }
+        }
         let _ = probe_text(repo, ["read-tree", "-n", "-m", "-u", plan.current_commit.value.clone(), target.clone()], .ReadTreeFailed)?
     }
     safety
