@@ -206,12 +206,17 @@ test "update reports the first blocker before probing the target" {
         plan.target_commit = CommitId { value: "missing-target" }
         assert overwrite_safety(repo, plan)? is .Indeterminate(.TreeFailed)
         update_git(repo.path, ["config", "core.ignoreCase", "true"])?
-        assert overwrite_safety(repo, plan)? is .Indeterminate(.SettingEnabled(.IgnoreCase))
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.TreeFailed)
         std.sys.write_text(tmp.join(".git/index.lock")?, "")?
         assert overwrite_safety(repo, plan)? is .Indeterminate(.IndexLock)
         std.sys.Fs.rename(tmp.join(".git/index.lock")?, tmp.join(".git/MERGE_HEAD")?)?
         assert overwrite_safety(repo, plan)? is .Indeterminate(.Merge)
     }
+}
+
+priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
+    let check = CaseCheck { enabled: false, seen: Map.new(), issue: .None }
+    update_collisions_checked(tree, others, mut check)
 }
 
 test "update distinguishes malformed trees and submodules" {
@@ -246,7 +251,7 @@ test "config checks distinguish enabled settings from invalid values" {
         let repo = update_fixture(tmp.path())?
         let plan = update_fixture_plan(repo.path)?
         update_git(repo.path, ["config", "core.sparseCheckout", "true"])?
-        assert overwrite_safety(repo, plan)? is .Indeterminate(.SettingEnabled(.SparseCheckout))
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.SparseCheckoutEnabled)
         update_git(repo.path, ["config", "core.sparseCheckout", "false"])?
         update_git(repo.path, ["config", "core.ignoreCase", "private-invalid-value"])?
         let result = try overwrite_safety(repo, plan)
@@ -281,5 +286,227 @@ test "overwrite safety rejects invalid sparse checkout config" {
         update_git(repo.path, ["config", "core.sparseCheckout", "private-invalid-value"])?
         let result = try overwrite_safety(repo, plan)
         assert result is .Err(.InspectFailed(muster.Diagnostic { failure: .Terminated(_), .. }))
+    }
+}
+priv fn update_staged_target(repo: LocalClone, mut plan: muster.UpdatePlan, message: str)
+    needs { std.sys.Process } fails { muster.Diagnostic } {
+    let tree = update_git(repo.path, ["write-tree"])?
+    let target = update_git(repo.path, ["commit-tree", tree, "-p", "HEAD", "-m", message.clone()])?
+    update_git(repo.path, ["read-tree", "HEAD"])?
+    plan.target_commit = CommitId { value: target.clone() }
+    let _ = update_git(repo.path, ["update-ref", "refs/remotes/origin/main", target])?
+}
+
+priv fn update_assert_blocked(repo: LocalClone, plan: muster.UpdatePlan)
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, muster.RepoError } {
+    assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+    assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
+    assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?
+}
+
+test "case-insensitive updates allow safe ASCII changes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.write_text(tmp.join("keep")?, "ignored")?
+        std.sys.write_text(tmp.join("local")?, "untracked")?
+        assert overwrite_safety(repo, plan)? is .Safe
+        assert fast_forward(repo, plan)? is .Applied
+        assert update_git(repo.path, ["config", "--bool", "--get", "core.ignoreCase"])? == "true"
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.target_commit.value
+        assert std.sys.Fs.read_text(tmp.join("keep")?)? == "ignored"
+        assert std.sys.Fs.read_text(tmp.join("local")?)? == "untracked"
+        assert std.sys.Fs.read_text(tmp.join("ignored/file")?)? == "target"
+        assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "target"
+    }
+}
+
+test "case-insensitive update blocks case-only renames without changing checkout" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        let blob = update_git(repo.path, ["rev-parse", "HEAD:.gitignore"])?
+        update_git(repo.path, ["update-index", "--force-remove", ".gitignore"])?
+        update_git(repo.path, ["-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", "100644", blob, ".GITIGNORE"])?
+        update_staged_target(repo, mut plan, "case rename")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CaseAmbiguity(".GITIGNORE"))
+        update_assert_blocked(repo, plan)?
+        assert std.sys.Fs.read_text(tmp.join(".gitignore")?)? == "ignored/\nleaf\nkeep\n"
+    }
+}
+
+test "case-insensitive update blocks overlapping directory aliases" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        let blob = update_git(repo.path, ["rev-parse", "HEAD:.gitignore"])?
+        update_git(repo.path, ["-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", "100644", blob.clone(), "Docs/One"])?
+        update_git(repo.path, ["-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", "100644", blob, "docs/Two"])?
+        update_staged_target(repo, mut plan, "overlap")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CaseAmbiguity("docs"))
+        update_assert_blocked(repo, plan)?
+        assert std.sys.Fs.read_text(tmp.join(".gitignore")?)? == "ignored/\nleaf\nkeep\n"
+    }
+}
+
+test "case-insensitive update blocks ambiguous ignored paths without changing checkout" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.write_text(tmp.join("Leaf")?, "local")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CaseAmbiguity("Leaf"))
+        update_assert_blocked(repo, plan)?
+        assert std.sys.Fs.read_text(tmp.join("Leaf")?)? == "local"
+        assert !std.sys.Fs.exists(tmp.join("ignored/file")?)?
+    }
+}
+
+test "case-insensitive update blocks nested aliases at the conflicting prefix" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.Fs.make_dir_all(tmp.join("Ignored")?)?
+        std.sys.write_text(tmp.join("Ignored/other")?, "local")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CaseAmbiguity("Ignored"))
+        update_assert_blocked(repo, plan)?
+        assert std.sys.Fs.read_text(tmp.join("Ignored/other")?)? == "local"
+        assert !std.sys.Fs.exists(tmp.join("ignored/file")?)?
+    }
+}
+
+test "case-insensitive update blocks empty directory aliases" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.Fs.make_dir_all(tmp.join("Ignored")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CaseAmbiguity("Ignored"))
+        update_assert_blocked(repo, plan)?
+        assert !std.sys.Fs.exists(tmp.join("ignored/file")?)?
+    }
+}
+
+test "case-insensitive empty directory checks include nested non-ASCII names" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.Fs.make_dir_all(tmp.join("Clean/café")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.NonAsciiPath("Clean/café"))
+        update_assert_blocked(repo, plan)?
+        assert !std.sys.Fs.exists(tmp.join("ignored/file")?)?
+    }
+}
+
+test "case-insensitive listing reveals on-disk case-only renames" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.Fs.rename(tmp.join(".gitignore")?, tmp.join(".GITIGNORE")?)?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.CaseAmbiguity(".GITIGNORE"))
+        assert update_git(repo.path, ["config", "--bool", "--get", "core.ignoreCase"])? == "true"
+        assert !std.sys.Fs.exists(tmp.join("ignored/file")?)?
+    }
+}
+
+test "case-insensitive update blocks non-ASCII target paths without changing checkout" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "true"])?
+        let blob = update_git(repo.path, ["rev-parse", "HEAD:.gitignore"])?
+        update_git(repo.path, ["update-index", "--add", "--cacheinfo", "100644", blob, "café"])?
+        update_staged_target(repo, mut plan, "non-ASCII")?
+        assert overwrite_safety(repo, plan)? is .Indeterminate(.NonAsciiPath("café"))
+        update_assert_blocked(repo, plan)?
+        assert std.sys.Fs.read_text(tmp.join(".gitignore")?)? == "ignored/\nleaf\nkeep\n"
+    }
+}
+
+test "case-insensitive update blocks non-ASCII tracked and ignored paths" {
+    provide { std.sys.Host } {
+        let tracked_tmp = std.r#test.TempDir.new()?
+        defer tracked_tmp.close_quiet()
+        let tracked_repo = update_fixture(tracked_tmp.path())?
+        let tracked_plan = update_fixture_plan(tracked_repo.path)?
+        update_git(tracked_repo.path, ["config", "core.ignoreCase", "true"])?
+        let blob = update_git(tracked_repo.path, ["rev-parse", "HEAD:.gitignore"])?
+        update_git(tracked_repo.path, ["update-index", "--add", "--cacheinfo", "100644", blob, "café"])?
+        assert overwrite_safety(tracked_repo, tracked_plan)? is .Indeterminate(.NonAsciiPath("café"))
+        update_git(tracked_repo.path, ["read-tree", "HEAD"])?
+
+        let ignored_tmp = std.r#test.TempDir.new()?
+        defer ignored_tmp.close_quiet()
+        let ignored_repo = update_fixture(ignored_tmp.path())?
+        let ignored_plan = update_fixture_plan(ignored_repo.path)?
+        update_git(ignored_repo.path, ["config", "core.ignoreCase", "true"])?
+        std.sys.Fs.make_dir_all(ignored_tmp.join("ignored")?)?
+        std.sys.write_text(ignored_tmp.join("ignored/café")?, "local")?
+        assert update_git(ignored_repo.path, ["-c", "core.quotePath=false", "check-ignore", "ignored/café"])? == "ignored/café"
+        assert overwrite_safety(ignored_repo, ignored_plan)? is .Indeterminate(.NonAsciiPath("ignored/café"))
+        update_assert_blocked(ignored_repo, ignored_plan)?
+        assert std.sys.Fs.read_text(ignored_tmp.join("ignored/café")?)? == "local"
+    }
+}
+
+test "case-sensitive updates preserve non-ASCII paths" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "false"])?
+        std.sys.Fs.make_dir_all(tmp.join("ignored")?)?
+        std.sys.write_text(tmp.join("ignored/café")?, "local")?
+        std.sys.Fs.make_dir_all(tmp.join("empty/café")?)?
+        assert update_git(repo.path, ["-c", "core.quotePath=false", "check-ignore", "ignored/café"])? == "ignored/café"
+        assert overwrite_safety(repo, plan)? is .Safe
+        assert fast_forward(repo, plan)? is .Applied
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.target_commit.value
+        assert std.sys.Fs.read_text(tmp.join("ignored/café")?)? == "local"
+        assert std.sys.Fs.read_text(tmp.join("ignored/file")?)? == "target"
+        assert std.sys.Fs.exists(tmp.join("empty/café")?)?
+    }
+}
+
+test "case-sensitive updates keep exact path checks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "core.ignoreCase", "false"])?
+        assert update_collisions("100644 blob abc\tLeaf\0", "leaf\0") is .Safe
+        assert update_collisions("100644 blob abc\tleaf\0", "leaf\0") is .Collision(_)
+        assert overwrite_safety(repo, plan)? is .Safe
+        std.sys.write_text(tmp.join("leaf")?, "local")?
+        assert overwrite_safety(repo, plan)? is .Collision(_)
+        update_assert_blocked(repo, plan)?
+        assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "local"
+        assert !std.sys.Fs.exists(tmp.join("ignored/file")?)?
     }
 }

@@ -102,12 +102,16 @@ test "blocked updates explain safety checks and escape submodule paths" {
     let result = sample_result(.Blocked(.IndeterminateSafety(.Merge)))?
     assert (render_result(result, false, false) ?? "") == "  blocked   docs  merge in progress; run git status"
     assert safety_text(.MergeMessage) == "MERGE_MSG exists; run git status"
-    assert safety_text(.SettingEnabled(.SparseCheckout)) == "core.sparseCheckout is enabled; sparse checkouts are unsupported"
+    assert safety_text(.SparseCheckoutEnabled) == "core.sparseCheckout is enabled; sparse checkouts are unsupported"
     assert safety_text(.IndexLock) == "index.lock exists; check for running Git operations"
-    assert safety_text(.SettingEnabled(.IgnoreCase)) == "core.ignoreCase is enabled; case-insensitive checkouts are unsupported"
     assert safety_text(.ListingFailed) == "git ls-files --others failed; check worktree permissions"
     assert safety_text(.Submodule("lib\nname")) == "submodule at lib\\nname; unsupported"
     assert safety_text(.Submodule("https://secret@host")) == "submodule at [redacted]; unsupported"
+    let ambiguous = sample_result(.Blocked(.IndeterminateSafety(.CaseAmbiguity("Docs\n\x1b[2J"))))?
+    assert (render_result(ambiguous, false, false) ?? "") == "  blocked   docs  case-insensitive path ambiguity at Docs\\n\\u{001b}[2J; unsupported"
+    let non_ascii = sample_result(.Blocked(.IndeterminateSafety(.NonAsciiPath("café\tpath"))))?
+    assert (render_result(non_ascii, false, false) ?? "") == "  blocked   docs  non-ASCII path at café\\tpath; unsupported for case-insensitive checkouts"
+    assert safety_text(.NonAsciiPath("https://secret@host")) == "non-ASCII path at [redacted]; unsupported for case-insensitive checkouts"
 }
 
 test "non-UTF-8 paths identify the successful probe without printing filenames" {
