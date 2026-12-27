@@ -379,6 +379,15 @@ priv fn strip_erase_line(part: str) -> str {
     part.replace("\x1b[K", "").replace("\x1b[0K", "").replace("\x1b[2K", "")
 }
 
+// macOS script echoes ^D and two backspaces when its stdin reaches EOF.
+priv fn script_capture(darwin: bool, args: Vec<str>, extra: str, home: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let eof_prefix = "^D\x08\x08"
+    let raw = run(home, tool("script"), args, extra, 0)?
+    if darwin && raw.starts_with(eof_prefix) { return raw[eof_prefix.len()..raw.len()].clone() }
+    raw
+}
+
 test "terminal progress and color" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
@@ -393,7 +402,7 @@ test "terminal progress and color" {
                 ["-qec", "exec \"$$MUSTER_BIN\" org team --dir $color", "/dev/null"]
             }
             let extra = if color { "" } else { "NO_COLOR=1" }
-            let out = run(home, tool("script"), args, extra, 0)?
+            let out = script_capture(darwin, args, extra, home)?
             let stripped = strip_color(out)
             assert (stripped != out) == color
             let plain = stripped.replace("\r\n", "\n")
@@ -429,12 +438,13 @@ test "terminal progress and color" {
 
 priv fn terminal_output(home: str, command: str, extra: str) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let args: Vec<str> = if run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin" {
+    let darwin = run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin"
+    let args: Vec<str> = if darwin {
         ["-q", "/dev/null", "/bin/sh", "-c", command.clone()]
     } else {
         ["-qec", command.clone(), "/dev/null"]
     }
-    strip_color(run(home, tool("script"), args, extra, 0)?)
+    strip_color(script_capture(darwin, args, extra, home)?)
 }
 
 test "terminal discovery clears the target before the header or error" {
