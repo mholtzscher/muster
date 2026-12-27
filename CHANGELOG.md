@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/mholtzscher/muster/compare/v0.5.0...v0.5.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **git:** allow safe updates on case-insensitive checkouts ([#20](https://github.com/mholtzscher/muster/issues/20)) ([160d351](https://github.com/mholtzscher/muster/commit/160d351f9b8f77e68ec25934ed7eb7bf0511f029))
+
 ## [0.5.0](https://github.com/mholtzscher/muster/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
