@@ -1,32 +1,44 @@
 namespace muster
 
-priv fn archived_inventory() -> Discovery fails { muster.identity.IdentityError } {
+priv fn blocked_inventory() -> Discovery fails { muster.identity.IdentityError } {
     let repositories: Vec<Repository> = []
     for i in 0..19 {
         let id = muster.identity.RepoId.new("owner", "repo-$i")?
-        repositories.push(Repository { id, archived: true, default_branch: .None })
+        repositories.push(Repository { id, default_branch: .None, archived: false, fork: false, visibility: .Public })
     }
     Discovery { repositories, protocol: .Https }
 }
 
-priv fn archived_options(workers: WorkerCount) -> Options {
-    Options { target: .Org("owner"), directory: ".", mode: .Sync,
-        include_archived: false, workers, verbose: true, hooks: Hooks.none() }
+priv fn blocked_options(directory: str, workers: WorkerCount) -> Options {
+    Options { target: .Org("owner"), directory: directory.clone(), mode: .Sync,
+        filter: RepoFilter { include: [], exclude: [], include_archived: false, include_forks: true, visibility: .All }, workers, verbose: true, hooks: Hooks.none() }
 }
 
-test "sliding window collects each excluded archive once" {
+// Existing directories without a .git make inspect return
+// .Conflict(.NotRepository) before any git subprocess runs.
+priv fn prepare_blocked_destinations(directory: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..19 {
+        std.sys.Fs.make_dir_all("$directory/owner/repo-$i")?
+    }
+}
+
+test "sliding window collects each blocked destination once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
-            let inventory = archived_inventory()?
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close() ?? ()
+            let directory = tmp.path().clone()
+            prepare_blocked_destinations(directory)?
+            let inventory = blocked_inventory()?
             let limits: Vec<WorkerCount> = [1, 4, 8]
             for limit in limits {
                 let batch = Batch { results: [], resets: [] }
-                first_pass(mut batch, inventory, archived_options(limit), false, false)?
+                first_pass(mut batch, inventory, blocked_options(directory, limit), false, false)?
                 assert batch.resets.is_empty()
                 assert batch.results.len() == inventory.repositories.len()
                 let seen: Set<str> = Set.new()
                 for result in batch.results {
-                    assert result.outcome is .Skipped(.Archived)
+                    assert result.outcome is .Blocked(.Conflict(.NotRepository))
                     assert seen.insert(result.id.name().to_owned())
                 }
             }
@@ -36,12 +48,20 @@ test "sliding window collects each excluded archive once" {
 
 test "coordinator stops and joins outstanding workers after output failure" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.BrokenPipe } {
-            let inventory = archived_inventory()?
-            let batch = Batch { results: [], resets: [] }
-            let result = try first_pass(mut batch, inventory, archived_options(4), false, false)
-            assert result is .Err(.OutputFailed(_))
-            assert batch.results.is_empty()
+        // Blocked results are reported on stderr, so fail that write (via the
+        // partial-write layer below) instead of breaking stdout.
+        provide { std.sys.Stdio.Capture } {
+            provide { PartialStderr } {
+                let tmp = std.r#test.TempDir.new()?
+                defer tmp.close() ?? ()
+                let directory = tmp.path().clone()
+                prepare_blocked_destinations(directory)?
+                let inventory = blocked_inventory()?
+                let batch = Batch { results: [], resets: [] }
+                let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), false, false)
+                assert result is .Err(.OutputFailed(_))
+                assert batch.results.is_empty()
+            }
         }
     }
 }
@@ -49,9 +69,13 @@ test "coordinator stops and joins outstanding workers after output failure" {
 test "progress reflects starts before the first completion" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
-            let inventory = archived_inventory()?
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close() ?? ()
+            let directory = tmp.path().clone()
+            prepare_blocked_destinations(directory)?
+            let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
-            first_pass(mut batch, inventory, archived_options(1), true, false)?
+            first_pass(mut batch, inventory, blocked_options(directory, 1), true, false)?
             let output = std.sys.Stdio.Capture.stdout_text()?
             assert output.starts_with("\r  0/19 checked · 1 active · repo-0\r\x1b[2K")
             assert !output.contains(" 0 active")
@@ -83,16 +107,16 @@ test "a partially written reset list is fatal" {
 test "progress orders late start events by time and removes the finished index" {
     provide { std.sys.Host } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
-            let inventory = archived_inventory()?
+            let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
             let active: Vec<ActiveRepo> = []
             let channel = std.sync.Channel.new<WorkerEvent>(4)
             let now = std.sys.Clock.now()
             let _ = channel.send(.Started { index: 0, start_ns: now + 1 })
             let _ = channel.send(.Started { index: 1, start_ns: now })
-            let job = complete(inventory.repositories[1], .Skipped(.Archived))
+            let job = complete(inventory.repositories[1], .Blocked(.Conflict(.NotRepository)))
             let _ = channel.send(.Finished { index: 1, job })
-            let received = try receive(mut batch, channel, archived_options(2), 0, inventory, mut active, false)
+            let received = try receive(mut batch, channel, blocked_options(".", 2), 0, inventory, mut active, false)
             std.sync.Channel.close(channel)
             std.sync.Channel.release(move channel)
             assert received.is_ok()
@@ -105,9 +129,13 @@ test "progress orders late start events by time and removes the finished index" 
 test "failed live progress write joins outstanding workers" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
-            let inventory = archived_inventory()?
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close() ?? ()
+            let directory = tmp.path().clone()
+            prepare_blocked_destinations(directory)?
+            let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
-            let result = try first_pass(mut batch, inventory, archived_options(4), true, false)
+            let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), true, false)
             assert result is .Err(.OutputFailed(_))
             assert batch.results.is_empty()
         }

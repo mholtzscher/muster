@@ -15,16 +15,21 @@ pub struct Options {
     pub target: Target,
     pub directory: str,
     pub mode: Mode,
-    pub include_archived: bool,
+    pub filter: RepoFilter,
     pub workers: WorkerCount,
     pub verbose: bool,
     pub hooks: Hooks,
 }
 
+@derive(Copy)
+pub enum Visibility { Public, Private, Internal }
+
 pub struct Repository {
     pub id: muster.identity.RepoId,
     pub default_branch: Option<str>,
     pub archived: bool,
+    pub fork: bool,
+    pub visibility: Visibility,
 }
 
 pub struct Discovery {
@@ -160,7 +165,6 @@ pub enum Action {
 
 @derive(Copy)
 pub enum SkipReason {
-    Archived,
     AlreadyCloned,
     UpToDate,
     UnbornBranch,
@@ -278,5 +282,6 @@ pub struct RepoResult {
 
 pub struct Report {
     pub results: Vec<RepoResult>,
+    pub filtered: u64,
     pub elapsed_ns: u64,
 }

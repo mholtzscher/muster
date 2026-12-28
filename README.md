@@ -30,14 +30,20 @@ Run `./muster org --help` or `./muster user --help` for all options.
 
 ## Configuration
 
-For `dir`, `workers`, `verbose`, and `include_archived`, `org` and `user`
-use the first value they find in this order:
+For `dir`, `workers`, and `verbose`, `org` and `user` use the first value
+they find in this order:
 
 1. A flag you pass on the command line.
 2. The corresponding environment variable: `MUSTER_DIR`, `MUSTER_WORKERS`,
-   `MUSTER_VERBOSE`, or `MUSTER_INCLUDE_ARCHIVED`.
+   or `MUSTER_VERBOSE`.
 3. The corresponding key in the optional `~/.config/muster/config.toml` file.
 4. Muster's built-in default.
+
+Filter settings (`include_archived`, `include_forks`, `visibility`,
+`include`, and `exclude`) add one layer between the environment variable
+and the top-level `config.toml` key: the `[org.<login>]` or
+`[user.<login>]` table for the target. See [Filtering](#filtering) for the
+full order.
 
 Hooks use a different precedence; see [Hooks](#hooks).
 
@@ -52,15 +58,78 @@ dir = "/home/alex/code"
 workers = 8
 verbose = true
 include_archived = true
+include_forks = true
+visibility = "all"
+include = []
+exclude = []
 ```
 
 Muster runs at most 8 repositories concurrently by default.
 
 Use `--no-verbose` to turn off verbose output for one run.
 Use `--no-include-archived` to skip archived repositories for that run.
+See [Filtering](#filtering) for the other filter flags.
 
 You can specify the target user or organization and the update mode
 (`--clone-only` or `--force-update`) only on the command line.
+
+## Filtering
+
+Muster filters the discovered repositories before it creates
+`<dir>/<owner>` or starts workers. A repository must pass every filter.
+The header shows matched-of-discovered repositories and the summary counts
+filtered ones. With two discovered repositories and one match that clones,
+the header reads `Team · 1 of 2 repositories · 8 workers` and the summary
+reads `1 cloned · 1 filtered`. If no repository matches, the header reads
+`Team · 0 of 2 repositories · 8 workers`, the summary reads `2 filtered`,
+and Muster does not create `<dir>/<owner>`. Filtered repositories do not
+appear as `skipped` lines under `--verbose`.
+
+| Filter | Flag | Environment variable | `config.toml` key | Default |
+|---|---|---|---|---|
+| Archived repositories | `--include-archived` / `--no-include-archived` | `MUSTER_INCLUDE_ARCHIVED` | `include_archived` | `false` |
+| Forks | `--include-forks` / `--no-include-forks` | `MUSTER_INCLUDE_FORKS` | `include_forks` | `true` |
+| Visibility | `--visibility LEVEL` | `MUSTER_VISIBILITY` | `visibility` | `"all"` |
+| Include patterns | `--include PATTERN` (repeatable) | `MUSTER_INCLUDE` (comma-separated) | `include` | `[]` |
+| Exclude patterns | `--exclude PATTERN` (repeatable) | `MUSTER_EXCLUDE` (comma-separated) | `exclude` | `[]` |
+
+`--visibility` accepts `all`, `public`, `private`, or `internal`.
+Set `MUSTER_INCLUDE` and `MUSTER_EXCLUDE` to comma-separated patterns, for
+example `MUSTER_EXCLUDE="*-old,scratch-*"`.
+
+Muster resolves each filter separately, in this order:
+
+1. The flag on the command line.
+2. The environment variable.
+3. The `[org.<login>]` or `[user.<login>]` table for the target.
+4. The top-level key in `config.toml`.
+5. The built-in default in the table above.
+
+A flag replaces the configured list for its own key. Passing `--include`
+does not clear `exclude`, and passing `--exclude` does not clear `include`.
+There is no `--no-filters` flag.
+
+`include` and `exclude` match repository names as globs. `*` matches any
+run of characters, including an empty run. `?` matches exactly one
+character. Matching ignores ASCII case. If `include` is not empty, the
+name must match at least one include pattern. Any exclude match removes
+the repository, even if an include pattern matches: exclude wins over
+include. An empty `include` list matches every repository; an empty
+`exclude` list excludes none.
+
+To clear a configured list in `config.toml`, set `include = []` or
+`exclude = []` in the `[org.<login>]` or `[user.<login>]` table (or at the
+top level). To clear it for one run, pass a single `--include ""` or
+`--exclude ""`, or set `MUSTER_INCLUDE=""` or `MUSTER_EXCLUDE=""`.
+
+```toml
+include = ["docs-*"]
+exclude = ["*-draft"]
+
+[org.example]
+include_archived = true
+visibility = "private"
+```
 
 ## Hooks
 

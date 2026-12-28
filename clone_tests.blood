@@ -5,6 +5,8 @@ priv fn clone_fixture() -> muster.Repository fails { muster.identity.IdentityErr
         id: muster.identity.RepoId.new("Owner", "project")?,
         default_branch: .None,
         archived: false,
+        fork: false,
+        visibility: .Public,
     }
 }
 

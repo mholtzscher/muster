@@ -51,9 +51,15 @@ test "github slurped pages retain canonical names forks and archives" {
     assert repos[1].id.name() == "Old"
     assert repos[1].archived
     assert repos[1].default_branch == .Some("main")
+    assert repos[0].fork
+    assert repos[0].visibility is .Public
+    assert repos[1].fork
+    assert repos[1].visibility is .Private
     assert github_inventory(query, "[[]]")?.is_empty()
     let org = github_query(.Org("alice"), "Bob")
-    assert github_inventory(org, pages.replace("private", "internal"))?.len() == 2
+    let internal_repos = github_inventory(org, pages.replace("private", "internal"))?
+    assert internal_repos.len() == 2
+    assert internal_repos[1].visibility is .Internal
     let other = github_query(.User("alice"), "Bob")
     assert (try github_inventory(other, pages)).is_err()
     assert github_inventory(other, "[[$fork]]")?.len() == 1
@@ -71,7 +77,32 @@ test "github rejects malformed or conflicting pages as a whole" {
         row.replace("public", "unknown"), row.replace("public", "private"), row.replace("null", "\"main\""),
         row.replace("default_branch", "unknown"), row.replace("archived", "unknown"),
         row.replace("fork", "private"), row.replace("null", "42"), row.replace("null", "\"\""),
+        row.replace("\"fork\":true", "\"fork\":false"),
     ] {
         assert (try github_inventory(query, "[[$row],[$bad]]")).is_err()
     }
+}
+
+test "github decodes fork and visibility variants" {
+    let query = github_query(.Org("Alice"), "Bob")
+    let row = github_fixture()
+    let public_fork = github_inventory(query, "[[$row]]")?
+    assert public_fork.len() == 1
+    assert public_fork[0].fork
+    assert public_fork[0].visibility is .Public
+    let not_fork_row = row.replace("\"fork\":true", "\"fork\":false")
+    let public_non_fork = github_inventory(query, "[[$not_fork_row]]")?
+    assert !public_non_fork[0].fork
+    assert public_non_fork[0].visibility is .Public
+    let private_row = not_fork_row.replace("public", "private")
+    let private_repos = github_inventory(query, "[[$private_row]]")?
+    assert private_repos[0].visibility is .Private
+    assert !private_repos[0].fork
+    let internal_row = not_fork_row.replace("public", "internal")
+    let internal_repos = github_inventory(query, "[[$internal_row]]")?
+    assert internal_repos[0].visibility is .Internal
+    assert !internal_repos[0].fork
+    assert (try github_inventory(query, "[[$row],[$not_fork_row]]")).is_err()
+    assert (try github_inventory(query, "[[$not_fork_row],[$row]]")).is_err()
+    assert github_inventory(query, "[[$row],[$row]]")?.len() == 1
 }
