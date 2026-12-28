@@ -32,6 +32,12 @@ pub fn add_value(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move la
     })
 }
 
+pub fn add_cli_value(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move label: str) {
+    let _ = cli.arg(mut s.cli, cmd, path.replace(".", "_"), .Maybe, cli.Attrs {
+        help, role: .Option { value_name: label },
+    })
+}
+
 pub fn add_switch(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move negative_help: str,
     paired: bool, conflict: str) {
     let name = path.replace(".", "_")
@@ -55,6 +61,10 @@ pub fn present(m: cli.Matches, cmd: cli.CmdId, path: str) -> bool {
 pub fn positional(m: cli.Matches, cmd: cli.CmdId, path: str) -> str {
     let values = cli.texts(m, cmd, path.replace(".", "_"))
     values[0].clone()
+}
+
+pub fn optional_str(m: cli.Matches, cmd: cli.CmdId, path: str) -> Option<str> fails { cli.Usage } {
+    read_option<str>(m, cmd, path.replace(".", "_"))?
 }
 
 priv fn read_option<T: cli.Value>(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<T> fails { cli.Usage } {

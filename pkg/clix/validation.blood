@@ -28,13 +28,15 @@ priv fn validate_names(s: std.meta.Schema, def: std.meta.Def, parent: str,
         let ty = s.types[f.ty.id]
         let cli_only = std.meta.attr_bool(f.attrs, "cli_only")?
         let positional = std.meta.attr_bool(f.attrs, "positional")?
+        let option_str = is_option_str(s, f.ty)
         for attr in f.attrs {
             let valid = match attr.key {
                 "positive" => ty is .Scalar { kind: .U64 },
-                "cli_only" | "conflicts" => ty is .Bool,
+                "cli_only" => ty is .Bool || option_str,
+                "conflicts" => ty is .Bool,
                 "negative_help" => ty is .Bool && !cli_only,
                 "positional" => ty is .Str,
-                "value_name" => ty is .Str || ty is .Scalar { kind: .U64 },
+                "value_name" => ty is .Str || ty is .Scalar { kind: .U64 } || option_str,
                 _ => false,
             }
             if !valid { fail std.meta.Refused { field: key, reason: "unsupported field attribute: ${attr.key}" } }
@@ -45,7 +47,8 @@ priv fn validate_names(s: std.meta.Schema, def: std.meta.Def, parent: str,
         }
         match ty {
             .Str | .Bool | .Scalar { kind: .U64 } => (),
-            _ => fail std.meta.Refused { field: key, reason: "expected str, bool, u64 or an options struct; unsupported type" },
+            _ if option_str => (),
+            _ => fail std.meta.Refused { field: key, reason: "expected str, bool, u64, an options struct or a CLI-only Option<str>; unsupported type" },
         }
         let name = key.replace(".", "_")
         claim(mut seen.fields, "flat field", name, key)?
@@ -53,7 +56,14 @@ priv fn validate_names(s: std.meta.Schema, def: std.meta.Def, parent: str,
         // derive validates those fields; check cross-group aliases on the built spec.
         let nested = seen.command && def.id != s.target.id
         if positional || (nested && f.default is .Required) { continue }
-        if cli_only {
+        if option_str && !cli_only {
+            fail std.meta.Refused { field: key, reason: "Option<str> options must be cli_only" }
+        }
+        if cli_only && option_str {
+            if !(f.default is .Required) {
+                fail std.meta.Refused { field: key, reason: "CLI-only Option<str> options must not have a default" }
+            }
+        } else if cli_only {
             match f.default {
                 .Required | .Literal(.Bool(false)) => (),
                 _ => fail std.meta.Refused { field: key, reason: "CLI-only switches must default to false" },

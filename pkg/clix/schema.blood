@@ -25,15 +25,26 @@ priv fn record(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta
         let conflict = std.meta.attr_str(f.attrs, "conflicts", "")?
         let other: std.meta.Expr = if conflict.is_empty() { quote { "" } } else { quote { $join($parent, $conflict) } }
         let positive = std.meta.attr_bool(f.attrs, "positive")?
-        let value: std.meta.Expr = if s.types[ty.id] is .Named {
+        let cli_only = std.meta.attr_bool(f.attrs, "cli_only")?
+        let option_str = is_option_str(s, ty)
+        let value: std.meta.Expr = if cli_only && option_str {
+            let add_cli_value = std.meta.declared_use(s, "clix.add_cli_value")?
+            let optional_str = std.meta.declared_use(s, "clix.optional_str")?
+            stmts.push(quote { $add_cli_value(mut $spec, $cmd, $path, $help, $label) })
+            quote { $optional_str($m, $cmd, $path)? }
+        } else if cli_only && s.types[ty.id] is .Bool {
+            stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, "", false, $other) })
+            quote { $present($m, $cmd, $path) }
+        } else if cli_only {
+            fail std.meta.Refused { field: name.clone(), reason: "CLI-only options must be bool or Option<str>" }
+        } else if option_str {
+            fail std.meta.Refused { field: name.clone(), reason: "Option<str> options must be cli_only" }
+        } else if s.types[ty.id] is .Named {
             stmts.push(quote { $options.spec::<$ty>(mut $spec, $cmd, $path) })
             quote { $options.decode::<$ty>($m, $cmd, $path, mut $src)? }
         } else if std.meta.attr_bool(f.attrs, "positional")? {
             stmts.push(quote { $add_positional(mut $spec, $cmd, $path, $help, $label) })
             quote { $positional($m, $cmd, $path) }
-        } else if std.meta.attr_bool(f.attrs, "cli_only")? {
-            stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, "", false, $other) })
-            quote { $present($m, $cmd, $path) }
         } else {
             let (fallback, text, reader) = literal(mut b, s, f)?
             if !(s.types[ty.id] is .Bool) || text != "false" { help.push(" [default: $text]") }
@@ -70,4 +81,12 @@ priv fn literal(mut b: std.meta.Builder, s: std.meta.Schema, field: std.meta.Fie
         },
         _ => fail std.meta.Refused { field: field.name.clone(), reason: "expected a matching literal default" },
     }
+}
+
+priv fn is_option_str(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    let .Named { def, args } = s.types[ty.id] else { return false }
+    if args.len() != 1 || !(s.types[args[0].id] is .Str) { return false }
+    let info = std.meta.def_info(s, def)
+    info.path == "std.Option" || info.path.starts_with("std.Option<") ||
+        info.generic_path == "std.Option" || info.generic_path.starts_with("std.Option<")
 }
