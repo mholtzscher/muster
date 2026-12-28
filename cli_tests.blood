@@ -10,7 +10,7 @@ priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     args
 }
 
-priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { clix.Usage, RunError } {
+priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
     provide { std.sys.MemFs, std.sys.Env.Test } { parse(args)? }
 }
 
@@ -47,7 +47,7 @@ priv fn usage_error(args: Vec<std.bytes.Bytes>) -> bool fails { RunError } {
         let _ = parse_isolated(args)?
         false
     } catch {
-        clix.Usage { code, .. } => code == 2,
+        cli.Usage { code, .. } => code == 2,
         _ => ?,
     }
 }
@@ -95,7 +95,7 @@ priv fn help_warns(words: Vec<str>) -> bool {
         let _ = parse_isolated(argv(words))?
         false
     } catch {
-        clix.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&
+        cli.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&
             message.contains("without prompting"),
         RunError.InvalidOptions(_) => false,
         RunError.MissingTool(_) => false,
@@ -172,7 +172,7 @@ priv fn hook_help(words: Vec<str>) -> bool {
         let _ = parse_isolated(argv(words))?
         false
     } catch {
-        clix.Usage { code, message, .. } => code == 0 && message.contains("--post-clone") &&
+        cli.Usage { code, message, .. } => code == 0 && message.contains("--post-clone") &&
             message.contains("--post-update") && message.contains("--no-hooks") &&
             !message.contains("[default: ]"),
         RunError.InvalidOptions(_) => false,
@@ -204,7 +204,7 @@ priv fn invalid_options(words: Vec<str>) -> str fails { RunError } {
         ""
     } catch {
         RunError.InvalidOptions(message) => message.clone(),
-        clix.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
+        cli.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
         _ => ?,
     }
 }
@@ -246,7 +246,7 @@ priv fn filter_help(words: Vec<str>) -> bool {
         let _ = parse_isolated(argv(words))?
         false
     } catch {
-        clix.Usage { code, message, .. } => code == 0 && message.contains("--include-archived") &&
+        cli.Usage { code, message, .. } => code == 0 && message.contains("--include-archived") &&
             message.contains("--no-include-archived") && message.contains("--include-forks") &&
             message.contains("--no-include-forks") && message.contains("--visibility") &&
             message.contains("--include") && message.contains("--exclude") &&
