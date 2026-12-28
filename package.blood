@@ -2,5 +2,8 @@ Package {
     name: "muster"
     version: "0.6.0" // x-release-please-version
     entry: "muster.main"
-    deps: [Dep { name: "clix", caps: [.Env, .Fs] }]
+    deps: [
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "toml", source: .Blood }
+    ]
 }

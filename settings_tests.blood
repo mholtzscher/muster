@@ -32,7 +32,7 @@ priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fa
         ""
     } catch {
         RunError.InvalidOptions(message) => message.clone(),
-        clix.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
+        cli.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
         _ => ?,
     }
 }
@@ -540,5 +540,53 @@ test "filter target tables ignore ASCII case, isolate org and user, and share st
         assert skipped.filter.visibility is .All && skipped.filter.include.len() == 1
         let user = parse(argv(["user", "acme", "--post-clone", "x", "--post-update", "y"]))?
         assert user.filter.include.is_empty()
+    }
+}
+
+test "non-UTF-8 MUSTER_DIR, MUSTER_WORKERS and MUSTER_VERBOSE fail when winning" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set_bytes("MUSTER_DIR", [255])?
+        assert parse_error(["user", "a"])? == "MUSTER_DIR must be valid UTF-8"
+        assert parse(argv(["user", "a", "--dir", "cli"]))?.directory == "cli"
+        std.sys.Env.Test.unset("MUSTER_DIR")
+        std.sys.Env.Test.set_bytes("MUSTER_WORKERS", [255])?
+        assert parse_error(["user", "a"])? == "MUSTER_WORKERS must be valid UTF-8"
+        assert parse(argv(["user", "a", "--workers", "3"]))?.workers == 3
+        std.sys.Env.Test.unset("MUSTER_WORKERS")
+        std.sys.Env.Test.set_bytes("MUSTER_VERBOSE", [255])?
+        assert parse_error(["user", "a"])? == "MUSTER_VERBOSE must be valid UTF-8"
+        assert !parse(argv(["user", "a", "--no-verbose"]))?.verbose
+    }
+}
+
+test "target tables cannot supply dir, workers or verbose" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "[org.acme]\ndir = 'org-dir'\nworkers = 3\nverbose = true\n[user.acme]\ndir = 42\nworkers = 'bad'\nverbose = 'bad'")?
+        let org = parse(argv(["org", "acme"]))?
+        assert org.directory == "." && org.workers == 8 && !org.verbose
+        let user = parse(argv(["user", "acme"]))?
+        assert user.directory == "." && user.workers == 8 && !user.verbose
+    }
+}
+
+test "config workers zero, empty HOME, invalid UTF-8 config and CLI-first usage errors" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "workers = 0")?
+        assert parse_error(["user", "a"])? == "workers must be positive"
+        std.sys.write_text(path, "workers = 0\nverbose = 'bad'")?
+        assert parse_error(["user", "a"])? == "verbose must be a boolean in config.toml"
+        std.sys.write_text(path, "workers = [")?
+        assert parse_error(["user", "a", "--workers", "bad"])? == "usage"
+        std.sys.Fs.write_atomic(path, [255])?
+        assert parse_error(["user", "a"])? == "invalid UTF-8 in ~/.config/muster/config.toml"
+        std.sys.Env.Test.set("HOME", "")
+        let defaults = parse(argv(["user", "a"]))?
+        assert defaults.directory == "." && defaults.workers == 8 && !defaults.verbose
     }
 }
