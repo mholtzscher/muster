@@ -38,13 +38,31 @@ pub fn add_cli_value(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, mov
     })
 }
 
+pub fn add_cli_values(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move label: str) {
+    let _ = cli.arg(mut s.cli, cmd, path.replace(".", "_"), .Many, cli.Attrs {
+        help, role: .Option { value_name: label },
+    })
+}
+
+/// How a boolean switch is registered: paired flags with env/file resolution,
+/// a single CLI-only flag, or paired CLI-only flags with no env/file resolution.
+@derive(Copy)
+pub enum SwitchKind {
+    PairedConfig
+    SingleCliOnly
+    PairedCliOnly
+}
+
 pub fn add_switch(mut s: Spec, cmd: cli.CmdId, path: str, move help: str, move negative_help: str,
-    paired: bool, conflict: str) {
+    kind: SwitchKind, conflict: str) {
+    let paired = kind is .PairedConfig || kind is .PairedCliOnly
     let name = path.replace(".", "_")
     let conflicts: Vec<str> = []
     if !conflict.is_empty() { conflicts.push(conflict.replace(".", "_")) }
-    if paired {
+    if kind is .PairedConfig {
         s.keys.push((cmd, name.clone()))
+    }
+    if paired {
         conflicts.push("no_$name")
     }
     let _ = cli.arg(mut s.cli, cmd, name.clone(), .Flag, cli.Attrs { help, opts: cli.ArgOptions { conflicts } })
@@ -65,6 +83,16 @@ pub fn positional(m: cli.Matches, cmd: cli.CmdId, path: str) -> str {
 
 pub fn optional_str(m: cli.Matches, cmd: cli.CmdId, path: str) -> Option<str> fails { cli.Usage } {
     read_option<str>(m, cmd, path.replace(".", "_"))?
+}
+
+pub fn optional_bool(m: cli.Matches, cmd: cli.CmdId, path: str) -> Option<bool> {
+    if present(m, cmd, path) { return .Some(true) }
+    if present(m, cmd, "no_$path") { return .Some(false) }
+    .None
+}
+
+pub fn cli_values(m: cli.Matches, cmd: cli.CmdId, path: str) -> Vec<str> {
+    cli.texts(m, cmd, path.replace(".", "_"))
 }
 
 priv fn read_option<T: cli.Value>(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<T> fails { cli.Usage } {
