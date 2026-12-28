@@ -19,22 +19,22 @@ test "user defaults" {
     assert opts.target is .User("Test-user")
     assert opts.mode is .Sync
     assert opts.directory == "."
-    assert opts.jobs == 4
+    assert opts.workers == 8
     assert !opts.verbose && !opts.include_archived
 }
 
-test "jobs accepts the largest u64" {
-    let opts = parse_isolated(argv(["user", "a", "--jobs", "18446744073709551615"]))?
-    assert opts.jobs == std.u64.MAX
+test "workers accepts the largest u64" {
+    let opts = parse_isolated(argv(["user", "a", "--workers", "18446744073709551615"]))?
+    assert opts.workers == std.u64.MAX
 }
 
 test "organization flags and mode selection" {
-    let opts = parse_isolated(argv(["org", "Example", "--dir", "a b", "--jobs", "1",
+    let opts = parse_isolated(argv(["org", "Example", "--dir", "a b", "--workers", "1",
         "--verbose", "--include-archived", "--clone-only"]))?
     assert opts.target is .Org("Example")
     assert opts.mode is .CloneOnly
     assert opts.directory == "a b"
-    assert opts.jobs == 1
+    assert opts.workers == 1
     assert opts.verbose && opts.include_archived
     assert parse_isolated(argv(["user", "u", "--force-update"]))?.mode is .ForceUpdate
 }
@@ -66,11 +66,11 @@ test "malformed arguments return usage code 2" {
     assert usage_error(argv([]))?
     assert usage_error(argv(["org"]))?
     assert usage_error(argv(["team", "x"]))?
-    for flag in ["--update", "--no-update", "--yes", "--unknown", "--dir", "--jobs"] {
+    for flag in ["--update", "--no-update", "--yes", "--unknown", "--dir", "--workers"] {
         assert usage_error(argv(["org", "a", flag.clone()]))?
     }
     for n in ["-1", "18446744073709551616", "two"] {
-        assert usage_error(argv(["user", "a", "--jobs", n.clone()]))?
+        assert usage_error(argv(["user", "a", "--workers", n.clone()]))?
     }
     assert usage_error(argv(["org", "a", "--force-update", "--clone-only"]))?
     assert usage_error(argv(["user", "a", "--no-verbose", "--verbose"]))?
