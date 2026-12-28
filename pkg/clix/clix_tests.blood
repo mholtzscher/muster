@@ -21,6 +21,31 @@ priv struct App {
     west: Region,
 }
 
+@derive(clix.Options)
+priv struct HookGroup {
+    /// Run after cloning.
+    @clix.Options(cli_only: true, value_name: "CMD")
+    post_clone: Option<str>,
+}
+
+@derive(clix.Command)
+@clix.Command(name: "test-app")
+priv struct GroupHookApp {
+    hooks: HookGroup,
+}
+
+// Fields of a Command root take @clix.Command attrs; @clix.Options attrs belong to Options groups.
+@derive(clix.Command)
+@clix.Command(name: "test-app")
+priv struct HookApp {
+    /// Run after cloning.
+    @clix.Command(cli_only: true, value_name: "CMD")
+    post_clone: Option<str>,
+    /// Run after updating.
+    @clix.Command(cli_only: true, value_name: "CMD")
+    post_update: Option<str>,
+}
+
 priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     let args: Vec<std.bytes.Bytes> = []
     for word in words {
@@ -132,5 +157,99 @@ test "help preserves nested field docs and opposing flags conflict in either ord
         assert clix.parse_bytes<App>(argv(["--east-http-keep-alive"]))?.east.http.keep_alive
         assert usage(["--east-http-keep-alive", "--no-east-http-keep-alive"])? is .Some(clix.Usage { code: 2, .. })
         assert usage(["--no-east-http-keep-alive", "--east-http-keep-alive"])? is .Some(clix.Usage { code: 2, .. })
+    }
+}
+
+priv fn hook_usage(words: Vec<str>) -> Option<clix.Usage> needs { std.sys.Env, std.sys.Fs } fails { clix.Invalid } {
+    try {
+        let _ = clix.parse_bytes<HookApp>(argv(words))?
+        .None
+    } catch {
+        clix.Usage { code, message } => .Some(clix.Usage { code: code, message: message.clone() }),
+        _ => ?,
+    }
+}
+
+priv fn toml_lookup(file: toml.Value, key: str) -> Option<toml.Value> {
+    let .Table(entries) = file else { return .None }
+    for entry in entries {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+test "cli-only string options ignore env and file and preserve empty values" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("post_clone = 'file'\npost_update = 'file'")?
+        std.sys.Env.Test.set("TEST_APP_POST_CLONE", "env")
+        std.sys.Env.Test.set("TEST_APP_POST_UPDATE", "env")
+        let absent = clix.parse_bytes<HookApp>(argv([]))?
+        assert absent.post_clone is .None && absent.post_update is .None
+        let passed = clix.parse_bytes<HookApp>(argv(["--post-clone", "cli clone", "--post-update", ""]))?
+        assert passed.post_clone == .Some("cli clone")
+        assert passed.post_update == .Some("")
+    }
+}
+
+test "cli-only string help has no default suffix" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let .Some(help) = hook_usage(["--help"])? else {
+            assert false
+            return
+        }
+        assert help.code == 0 && help.message.contains("--post-clone") && help.message.contains("--post-update")
+        assert help.message.contains("Run after cloning.")
+        assert !help.message.contains("[default:")
+    }
+}
+
+test "parse_bytes_with_file returns the decoded value and the parsed config file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("[org.acme]\npost_clone = 'org hook'")?
+        let parsed = clix.parse_bytes_with_file<HookApp>(argv(["--post-clone", "cli"]))?
+        assert parsed.value.post_clone == .Some("cli")
+        assert parsed.value.post_update is .None
+        let .Some(org) = toml_lookup(parsed.file, "org") else {
+            assert false
+            return
+        }
+        let .Some(acme) = toml_lookup(org, "acme") else {
+            assert false
+            return
+        }
+        let .Some(hook) = toml_lookup(acme, "post_clone") else {
+            assert false
+            return
+        }
+        let .Str { v } = hook else {
+            assert false
+            return
+        }
+        assert v == "org hook"
+    }
+}
+
+test "parse_bytes_with_file returns an empty table when config.toml is missing" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        let parsed = clix.parse_bytes_with_file<HookApp>(argv([]))?
+        assert parsed.value.post_clone is .None
+        let .Table(entries) = parsed.file else {
+            assert false
+            return
+        }
+        assert entries.is_empty()
+    }
+}
+
+test "cli-only string options work inside an options group" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("hooks = { post_clone = 'file' }")?
+        std.sys.Env.Test.set("TEST_APP_HOOKS_POST_CLONE", "env")
+        assert clix.parse_bytes<GroupHookApp>(argv([]))?.hooks.post_clone is .None
+        assert clix.parse_bytes<GroupHookApp>(argv(["--hooks-post-clone", "cli"]))?.hooks.post_clone == .Some("cli")
     }
 }

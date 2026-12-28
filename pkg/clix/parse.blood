@@ -28,7 +28,17 @@ pub fn parse<T: clix.internal.Root>() -> T needs { std.sys.Env, std.sys.Fs } fai
     parse_bytes<T>(args)?
 }
 
+pub struct Parsed<T> {
+    pub value: T,
+    pub file: toml.Value,
+}
+
 pub fn parse_bytes<T: clix.internal.Root>(args: [std.bytes.Bytes]) -> T
+    needs { std.sys.Env, std.sys.Fs } fails { Usage, Invalid } {
+    parse_bytes_with_file<T>(args)?.value
+}
+
+pub fn parse_bytes_with_file<T: clix.internal.Root>(args: [std.bytes.Bytes]) -> Parsed<T>
     needs { std.sys.Env, std.sys.Fs } fails { Usage, Invalid } {
     let spec = clix.internal.Root.root<T>()
     clix.internal.Root.spec<T>(mut spec, cli.ROOT_CMD, "")
@@ -63,10 +73,11 @@ pub fn parse_bytes<T: clix.internal.Root>(args: [std.bytes.Bytes]) -> T
             let var = "${prefix}_${std.text.ascii_upper_str(key)}"
             if std.sys.Env.var(var) is .Some(value) { env.insert(var.clone(), value) }
         }
-        let sources = Sources { numbers, env, prefix: "${prefix}_", file: read_settings(name)? }
+        let file = read_settings(name)?
+        let sources = Sources { numbers, env, prefix: "${prefix}_", file: file.clone() }
         let result = clix.internal.Root.decode<T>(m, cli.ROOT_CMD, "", mut sources)?
         if sources.zero is .Some(path) { fail Invalid { message: "$path must be positive" } }
-        result
+        Parsed { value: result, file }
     } catch {
         cli.Usage { code, message, .. } => fail Usage { code, message: message.clone() },
         _ => ?,

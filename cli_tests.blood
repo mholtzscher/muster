@@ -21,6 +21,7 @@ test "user defaults" {
     assert opts.directory == "."
     assert opts.workers == 8
     assert !opts.verbose && !opts.include_archived
+    assert opts.hooks.post_clone is .None && opts.hooks.post_update is .None
 }
 
 test "workers accepts the largest u64" {
@@ -150,5 +151,45 @@ test "Git capture keeps argv and output boundaries" {
         assert checked_text(.Git, ["-c", "test.value= value ; ", "config", "--get", "test.value"], ".")? == " value ; \n"
         let output = capture(.Git, ["check-ref-format", ".."], ".")?
         assert output.status is .Code { code: 1 }
+    }
+}
+test "hook CLI flags parse values and empty disables" {
+    let opts = parse_isolated(argv(["user", "a", "--post-clone", "make setup", "--post-update", "make check"]))?
+    assert opts.hooks.post_clone == .Some("make setup")
+    assert opts.hooks.post_update == .Some("make check")
+    let empty = parse_isolated(argv(["user", "a", "--post-clone", "", "--post-update", ""]))?
+    assert empty.hooks.post_clone is .None && empty.hooks.post_update is .None
+    let skipped = parse_isolated(argv(["org", "a", "--post-clone", "make setup", "--no-hooks"]))?
+    assert skipped.hooks.post_clone is .None && skipped.hooks.post_update is .None
+}
+
+priv fn hook_help(words: Vec<str>) -> bool {
+    try {
+        let _ = parse_isolated(argv(words))?
+        false
+    } catch {
+        clix.Usage { code, message, .. } => code == 0 && message.contains("--post-clone") &&
+            message.contains("--post-update") && message.contains("--no-hooks") &&
+            !message.contains("[default: ]"),
+        RunError.InvalidOptions(_) => false,
+        RunError.MissingTool(_) => false,
+        RunError.AuthenticationFailed(_) => false,
+        RunError.DiscoveryFailed(_) => false,
+        RunError.InvalidDestination(_) => false,
+        RunError.OutputFailed(_) => false,
+    }
+}
+
+test "hook flags appear cleanly in subcommand help" {
+    assert hook_help(["org", "--help"])
+    assert hook_help(["user", "--help"])
+}
+
+test "git child args scrub ambient config redirection" {
+    let args = child_args(.Git, ["status"])
+    for key in [
+        "GIT_DIR", "GIT_CONFIG", "GIT_SUPER_PREFIX",
+    ] {
+        assert env_unsets(args, key)
     }
 }

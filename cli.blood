@@ -32,13 +32,23 @@ priv struct SyncOptions {
     /// Can remove local commits from a branch without prompting.
     @clix.Options(cli_only: true)
     force_update: bool,
+    /// Shell command to run in each newly cloned repository.
+    @clix.Options(cli_only: true, value_name: "CMD")
+    post_clone: Option<str>,
+    /// Shell command to run in each updated or reset repository.
+    @clix.Options(cli_only: true, value_name: "CMD")
+    post_update: Option<str>,
+    /// Skip configured post-clone and post-update hooks.
+    @clix.Options(cli_only: true)
+    no_hooks: bool,
 }
 
 priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { clix.Usage, RunError } {
-    let command = clix.parse_bytes<Command>(args) catch {
+    let parsed = clix.parse_bytes_with_file<Command>(args) catch {
         clix.Invalid { message } => fail .InvalidOptions(message.clone()),
         _ => ?,
     }
+    let command = parsed.value
     let (flags, org) = match move command {
         .User { options: f } => (move f, false),
         .Org { options: f } => (move f, true),
@@ -48,6 +58,7 @@ priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.F
     let mode: Mode = if flags.clone_only { .CloneOnly } else if flags.force_update { .ForceUpdate } else { .Sync }
     if flags.dir.is_empty() { fail .InvalidOptions("dir must not be empty") }
     let .Some(workers) = WorkerCount.check(flags.workers) else { fail .InvalidOptions("workers must be positive") }
+    let hooks = resolve_hooks(flags.post_clone, flags.post_update, flags.no_hooks, target, parsed.file)?
     Options {
         target,
         mode,
@@ -55,5 +66,92 @@ priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.F
         workers,
         verbose: flags.verbose,
         include_archived: flags.include_archived,
+        hooks,
     }
+}
+
+priv fn hook_or_none(value: view str) -> Option<str> {
+    if value.is_empty() { return .None }
+    .Some(value.to_owned())
+}
+
+priv struct HookLookup {
+    env_name: str,
+    key: str,
+    section: str,
+    login: str,
+}
+
+priv fn resolve_one_hook(cli_value: Option<str>, lookup: HookLookup,
+    file: toml.Value) -> Option<str> needs { std.sys.Env } fails { RunError } {
+    let env_name = lookup.env_name.clone()
+    let key = lookup.key.clone()
+    let section = lookup.section.clone()
+    let login = lookup.login.clone()
+    if cli_value is .Some(v) { return hook_or_none(v) }
+    let env_value = std.sys.Env.var_strict(env_name) catch {
+        std.Malformed { .. } => fail .InvalidOptions("$env_name must be valid UTF-8"),
+    }
+    if env_value is .Some(v) { return hook_or_none(v) }
+    let .Table(top_entries) = file else { return .None }
+    let section_value: Option<view toml.Value> = .None
+    for i in 0..top_entries.len() {
+        if top_entries[i].key == section && section_value.is_none() {
+            section_value = .Some(top_entries[i].value)
+        }
+    }
+    if section_value is .Some(section_table) {
+        let .Table(section_entries) = section_table else {
+            fail .InvalidOptions("$section must be a table in config.toml")
+        }
+        let matches: u64 = 0
+        let target_table: Option<view toml.Value> = .None
+        for i in 0..section_entries.len() {
+            if section_entries[i].key.eq_ignore_ascii_case(login) {
+                matches += 1
+                if target_table.is_none() {
+                    target_table = .Some(section_entries[i].value)
+                }
+            }
+        }
+        if matches > 1 {
+            fail .InvalidOptions("duplicate $section.$login table in config.toml")
+        }
+        if target_table is .Some(table_value) {
+            let .Table(target_entries) = table_value else {
+                fail .InvalidOptions("$section.$login must be a table in config.toml")
+            }
+            for i in 0..target_entries.len() {
+                if target_entries[i].key == key {
+                    let .Str(v) = target_entries[i].value else {
+                        fail .InvalidOptions("$section.$login.$key must be a string in config.toml")
+                    }
+                    return hook_or_none(v)
+                }
+            }
+        }
+    }
+    for i in 0..top_entries.len() {
+        if top_entries[i].key == key {
+            let .Str(v) = top_entries[i].value else {
+                fail .InvalidOptions("$key must be a string in config.toml")
+            }
+            return hook_or_none(v)
+        }
+    }
+    .None
+}
+
+priv fn resolve_hooks(post_clone_cli: Option<str>, post_update_cli: Option<str>, no_hooks: bool,
+    target: Target, file: toml.Value) -> Hooks needs { std.sys.Env } fails { RunError } {
+    if no_hooks { return Hooks.none() }
+    let (section, login) = match target {
+        .Org(name) => ("org", name.clone()),
+        .User(name) => ("user", name.clone()),
+    }
+    let post_clone = resolve_one_hook(post_clone_cli,
+        HookLookup { env_name: "MUSTER_POST_CLONE", key: "post_clone", section: section.clone(), login: login.clone() }, file)?
+    let post_update = resolve_one_hook(post_update_cli,
+        HookLookup { env_name: "MUSTER_POST_UPDATE", key: "post_update", section, login }, file)?
+    Hooks { post_clone, post_update }
 }

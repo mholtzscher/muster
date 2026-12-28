@@ -6,33 +6,46 @@ priv fn tool(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.r#test.Asser
     path
 }
 
-priv fn run(home: str, program: str, args: Vec<str>, extra: str, code: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn assert_clean(stream: str) needs { std.r#test.Asserts } {
+    for c in stream.chars() {
+        assert c == 9 || c == 10 || (c >= 32 && c != 127 && (c < 8234 || c > 8238))
+    }
+}
+
+priv fn run_process(home: str, program: str, args: Vec<str>, extras: Vec<str>, code: u8) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
     let env: Vec<str> = ["HOME=$home", "PATH=$home/bin", "REAL_GIT=${tool("git")}", "GREP=${tool("grep")}",
         "SLEEP=${tool("sleep")}", "TERM=xterm-256color", "LC_ALL=C", "SHELL=/bin/sh",
         "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0"]
-    if !extra.is_empty() { env.push(extra.clone()) }
+    let limited = false
+    for extra in extras {
+        if !extra.is_empty() { env.push(extra.clone()) }
+        if extra.starts_with("LIMIT=") { limited = true }
+    }
     env.push("MUSTER_BIN=${binary()}")
     let cmd = std.sys.command(program)
     cmd.args = args.clone()
     cmd.cwd = "$home/work"
     cmd.env = .Some(move env)
     cmd.timeout_ns = 30000000000
-    if extra.starts_with("LIMIT=") { cmd.stdout = .File { path: "$home/output" } }
+    if limited { cmd.stdout = .File { path: "$home/output" } }
     let result = std.sys.Process.run_status(cmd)?
     std.r#test.assert_eq("$program ${std.text.join(args, " ")}: ${result.stderr}", result.status, .Code { code: code })
-    let out = if extra.starts_with("LIMIT=") { std.sys.Fs.read_text("$home/output")? } else { result.stdout.clone() }
+    let out = if limited { std.sys.Fs.read_text("$home/output")? } else { result.stdout.clone() }
+    (out, result.stderr.clone())
+}
+
+priv fn run(home: str, program: str, args: Vec<str>, extra: str, code: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let extras: Vec<str> = if extra.is_empty() { [] } else { [extra.clone()] }
+    let (out, err) = run_process(home, program, args, extras, code)?
     if program.ends_with("/script") { return out }
-    for stream in [out.clone(), result.stderr.clone()] {
-        for c in stream.chars() {
-            assert c == 9 || c == 10 || (c >= 32 && c != 127 && (c < 8234 || c > 8238))
-        }
-    }
+    assert_clean(out)
+    assert_clean(err)
     if code == 2 {
         assert out.is_empty()
-        assert !result.stderr.trim().is_empty()
-        return result.stderr.clone()
+        assert !err.trim().is_empty()
+        return err
     }
-    assert result.stderr.is_empty()
+    assert err.is_empty()
     out
 }
 
@@ -42,6 +55,13 @@ priv fn binary() -> str needs { std.sys.Env } {
 
 priv fn invoke(home: str, args: Vec<str>, extra: str, code: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
     run(home, binary(), args, extra, code)?
+}
+
+priv fn invoke_both(home: str, args: Vec<str>, extras: Vec<str>, code: u8) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let (out, err) = run_process(home, binary(), args, extras, code)?
+    assert_clean(out)
+    assert_clean(err)
+    (out, err)
 }
 
 priv fn install(home: str, name: str, broken: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
@@ -92,6 +112,28 @@ priv fn entries(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoEr
     names
 }
 
+priv fn read_trimmed(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    words(text)
+}
+
+priv fn clear_markers(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    for name in names {
+        let _ = run(home, tool("rm"), ["-f", "$home/$name"], "", 0)?
+    }
+}
+
+priv fn git_head(home: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let head = run(home, tool("git"), ["-C", path.clone(), "rev-parse", "HEAD"], "", 0)?
+    words(head)
+}
+
+priv fn git_commit(home: str, path: str, message: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let _ = run(home, tool("git"), ["-C", path.clone(), "-c", "user.name=Test", "-c", "user.email=t@example.org",
+        "commit", "--allow-empty", "-m", message.clone()], "", 0)?
+    git_head(home, path)?
+}
+
 test "version without tools" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
@@ -132,6 +174,10 @@ test "help without tools" {
                 assert !text.contains("[default: false]")
                 assert text.contains("--force-update")
                 assert text.contains("local commit")
+                assert text.contains("--post-clone")
+                assert text.contains("--post-update")
+                assert text.contains("--no-hooks")
+                assert !text.contains("[default: ]")
                 let warning = text.replace("without a ", "without ").replace("no a ", "no ").replace("confirmation", "prompt")
                 assert warning.contains("without prompt") || warning.contains("no prompt")
             }
@@ -560,3 +606,258 @@ test "active progress fits a narrow terminal" {
         assert frames.any { frame => frame.starts_with("  0/4 checked · 4 active · ") && frame.ends_with(" +3 more") }
     }
 }
+
+test "post-clone and post-update hooks run through the clone lifecycle" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let repo = "$home/work/Team/docs"
+        let post_clone = ""
+        post_clone.push("printf '%s' \"$$MUSTER_EVENT\" > $home/clone-event; ")
+        post_clone.push("printf '%s' \"$$MUSTER_OWNER\" > $home/clone-owner; ")
+        post_clone.push("printf '%s' \"$$MUSTER_REPO\" > $home/clone-repo; ")
+        post_clone.push("printf '%s' \"$$MUSTER_PATH\" > $home/clone-path; ")
+        post_clone.push("printf '%s' \"$$MUSTER_BRANCH\" > $home/clone-branch; ")
+        post_clone.push("printf '%s' \"$$MUSTER_OLD_COMMIT\" > $home/clone-old; ")
+        post_clone.push("printf '%s' \"$$MUSTER_NEW_COMMIT\" > $home/clone-new; ")
+        post_clone.push("pwd > $home/clone-pwd")
+        let post_update = ""
+        post_update.push("printf '%s' \"$$MUSTER_EVENT\" > $home/update-event; ")
+        post_update.push("printf '%s' \"$$MUSTER_OWNER\" > $home/update-owner; ")
+        post_update.push("printf '%s' \"$$MUSTER_REPO\" > $home/update-repo; ")
+        post_update.push("printf '%s' \"$$MUSTER_PATH\" > $home/update-path; ")
+        post_update.push("printf '%s' \"$$MUSTER_BRANCH\" > $home/update-branch; ")
+        post_update.push("printf '%s' \"$$MUSTER_OLD_COMMIT\" > $home/update-old; ")
+        post_update.push("printf '%s' \"$$MUSTER_NEW_COMMIT\" > $home/update-new; ")
+        post_update.push("pwd > $home/update-pwd")
+        let markers: Vec<str> = ["clone-event", "clone-owner", "clone-repo", "clone-path", "clone-branch",
+            "clone-old", "clone-new", "clone-pwd", "update-event", "update-owner", "update-repo",
+            "update-path", "update-branch", "update-old", "update-new", "update-pwd"]
+        let args: Vec<str> = ["org", "team", "--dir", "$home/work",
+            "--post-clone", post_clone.clone(), "--post-update", post_update.clone()]
+        let cloned = invoke(home, args, "", 0)?
+        assert words(cloned).contains("cloned docs")
+        assert read_trimmed("$home/clone-event")? == "cloned"
+        assert read_trimmed("$home/clone-owner")? == "Team"
+        assert read_trimmed("$home/clone-repo")? == "docs"
+        assert read_trimmed("$home/clone-path")? == repo.clone()
+        assert read_trimmed("$home/clone-branch")? == "main"
+        assert read_trimmed("$home/clone-old")? == ""
+        assert read_trimmed("$home/clone-new")? == ""
+        assert read_trimmed("$home/clone-pwd")? == repo.clone()
+        assert !std.sys.Fs.exists("$home/update-event")?
+
+        clear_markers(home, markers)?
+        let again = invoke(home, args, "", 0)?
+        assert words(again).contains("1 up to date")
+        for name in markers.clone() {
+            assert !std.sys.Fs.exists("$home/$name")?
+        }
+
+        let old_commit = git_head(home, repo)?
+        let new_commit = git_commit(home, "$home/source", "second")?
+        let updated = invoke(home, args, "", 0)?
+        assert words(updated).contains("updated docs")
+        assert read_trimmed("$home/update-event")? == "updated"
+        assert read_trimmed("$home/update-owner")? == "Team"
+        assert read_trimmed("$home/update-repo")? == "docs"
+        assert read_trimmed("$home/update-path")? == repo.clone()
+        assert read_trimmed("$home/update-branch")? == "main"
+        assert read_trimmed("$home/update-old")? == old_commit.clone()
+        assert read_trimmed("$home/update-new")? == new_commit.clone()
+        assert read_trimmed("$home/update-pwd")? == repo.clone()
+        assert !std.sys.Fs.exists("$home/clone-event")?
+        assert git_head(home, repo)? == new_commit.clone()
+
+        let local_commit = git_commit(home, repo, "local")?
+        clear_markers(home, markers)?
+        let force_args = args.clone()
+        force_args.push("--force-update")
+        let (reset_out, reset_err) = invoke_both(home, force_args, [], 0)?
+        assert reset_out.contains("1 reset")
+        assert reset_err.contains("Resetting 1 repository")
+        assert read_trimmed("$home/update-event")? == "reset"
+        assert read_trimmed("$home/update-branch")? == "main"
+        assert read_trimmed("$home/update-path")? == repo.clone()
+        assert read_trimmed("$home/update-old")? == local_commit
+        assert read_trimmed("$home/update-new")? == new_commit.clone()
+        assert !std.sys.Fs.exists("$home/clone-event")?
+        assert git_head(home, repo)? == new_commit
+    }
+}
+
+test "per-org hook config overrides global, empty disables, and --no-hooks skips" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        let owner_dir = "$home/work/Team"
+        std.sys.write_text("$config_dir/config.toml", "post_clone = 'printf global > $home/global-ran'\n[org.team]\npost_clone = 'printf org > $home/org-ran'\n")?
+        let _ = invoke(home, ["org", "team"], "", 0)?
+        assert read_trimmed("$home/org-ran")? == "org"
+        assert !std.sys.Fs.exists("$home/global-ran")?
+
+        let _ = run(home, tool("rm"), ["-rf", owner_dir.clone()], "", 0)?
+        clear_markers(home, ["global-ran", "org-ran"])?
+        let _ = invoke(home, ["org", "team", "--no-hooks"], "", 0)?
+        assert !std.sys.Fs.exists("$home/global-ran")?
+        assert !std.sys.Fs.exists("$home/org-ran")?
+        assert std.sys.Fs.exists("$home/work/Team/docs/.git")?
+
+        let _ = run(home, tool("rm"), ["-rf", owner_dir.clone()], "", 0)?
+        clear_markers(home, ["global-ran", "org-ran"])?
+        std.sys.write_text("$config_dir/config.toml", "post_clone = 'printf global > $home/global-ran'\n[org.team]\npost_clone = \"\"\n")?
+        let _ = invoke(home, ["org", "team"], "", 0)?
+        assert !std.sys.Fs.exists("$home/global-ran")?
+        assert std.sys.Fs.exists("$home/work/Team/docs/.git")?
+    }
+}
+
+test "failed post-clone hook keeps the clone, sanitizes stderr, and exits 1" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let failing = "printf 'first line\\n' >&2; printf '\\033[31mred failure\\033[0m final boom\\n' >&2; exit 7"
+        let (out, err) = invoke_both(home, ["org", "team", "--post-clone", failing.clone()], [], 1)?
+        assert out.contains("1 cloned")
+        assert out.contains("1 hook failed")
+        assert err.contains("cloned")
+        assert err.contains("docs")
+        assert err.contains("post-clone failed (exit code 7)")
+        assert err.contains("red failure final boom")
+        assert !err.contains("first line")
+        assert !err.contains("\x1b")
+        assert !err.contains("[31m")
+        assert !entries("$home/work/Team/docs/.git")?.is_empty()
+        assert git_head(home, "$home/work/Team/docs")? == git_head(home, "$home/source")?
+
+        let _ = run(home, tool("rm"), ["-rf", "$home/work/Team"], "", 0)?
+        let (verbose_out, verbose_err) = invoke_both(home, ["org", "team", "--post-clone", failing.clone(), "--verbose"], [], 1)?
+        assert verbose_out.contains("1 cloned")
+        assert verbose_out.contains("1 hook failed")
+        assert verbose_err.contains("post-clone failed (exit code 7): red failure final boom")
+        assert verbose_err.contains("\n    first line")
+        assert verbose_err.contains("\n    red failure final boom")
+        assert !verbose_err.contains("\x1b")
+    }
+}
+
+test "default relative dir gives absolute MUSTER_PATH matching pwd -P" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let recorder = "printf '%s' \"$$MUSTER_PATH\" > $home/default-path; pwd -P > $home/default-pwd"
+        let _ = invoke(home, ["org", "team", "--post-clone", recorder], "", 0)?
+        let path = read_trimmed("$home/default-path")?
+        assert path.starts_with("/")
+        assert path == read_trimmed("$home/default-pwd")?
+        assert entries("$home/work/Team")? == ["docs"]
+    }
+}
+
+test "hooks see scrubbed ambient environment" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let recorder = ""
+        recorder.push("printf '%s' \"$$MUSTER_EVENT\" > $home/env-event; ")
+        recorder.push("printf '%s' \"$$MUSTER_OWNER\" > $home/env-owner; ")
+        recorder.push("printf '%s' \"$$MUSTER_REPO\" > $home/env-repo; ")
+        recorder.push("printf '%s' \"$$MUSTER_PATH\" > $home/env-path; ")
+        recorder.push("printf '%s' \"$$MUSTER_BRANCH\" > $home/env-branch; ")
+        recorder.push("printf '%s' \"$$MUSTER_OLD_COMMIT\" > $home/env-old; ")
+        recorder.push("printf '%s' \"$$MUSTER_NEW_COMMIT\" > $home/env-new; ")
+        recorder.push("printf '%s' \"$$GIT_DIR\" > $home/env-gitdir; ")
+        recorder.push("printf '%s' \"$$GIT_WORK_TREE\" > $home/env-gitwt; ")
+        recorder.push("printf '%s' \"$$GIT_INDEX_FILE\" > $home/env-gitindex; ")
+        recorder.push("printf '%s' \"$$MUSTER_POST_CLONE\" > $home/env-postclone; ")
+        recorder.push("printf '%s' \"$$MUSTER_POST_UPDATE\" > $home/env-postupdate")
+        let extras: Vec<str> = ["GIT_DIR=/nonexistent", "GIT_WORK_TREE=/nonexistent", "GIT_INDEX_FILE=/nonexistent",
+            "MUSTER_EVENT=stale", "MUSTER_OWNER=stale", "MUSTER_REPO=stale", "MUSTER_PATH=/nonexistent",
+            "MUSTER_BRANCH=stale", "MUSTER_OLD_COMMIT=stale", "MUSTER_NEW_COMMIT=stale",
+            "MUSTER_POST_CLONE=poison", "MUSTER_POST_UPDATE=poison"]
+        let (out, err) = invoke_both(home, ["org", "team", "--post-clone", recorder], extras, 0)?
+        assert out.contains("1 cloned")
+        assert err.is_empty()
+        assert read_trimmed("$home/env-event")? == "cloned"
+        assert read_trimmed("$home/env-owner")? == "Team"
+        assert read_trimmed("$home/env-repo")? == "docs"
+        let path = read_trimmed("$home/env-path")?
+        assert path.starts_with("/")
+        assert path != "/nonexistent"
+        assert read_trimmed("$home/env-branch")? == "main"
+        assert read_trimmed("$home/env-old")? == ""
+        assert read_trimmed("$home/env-new")? == ""
+        assert read_trimmed("$home/env-gitdir")? == ""
+        assert read_trimmed("$home/env-gitwt")? == ""
+        assert read_trimmed("$home/env-gitindex")? == ""
+        assert read_trimmed("$home/env-postclone")? == ""
+        assert read_trimmed("$home/env-postupdate")? == ""
+    }
+}
+
+test "failed post-update hook preserves fast-forward and exits 1" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let _ = invoke(home, ["org", "team"], "", 0)?
+        let new_commit = git_commit(home, "$home/source", "second")?
+        let failing = "printf 'update first\\n' >&2; printf '\\033[31mupdate boom\\033[0m\\n' >&2; exit 9"
+        let (out, err) = invoke_both(home, ["org", "team", "--post-clone", "printf ran > $home/clone-ran",
+            "--post-update", failing], [], 1)?
+        assert out.contains("1 updated")
+        assert out.contains("1 hook failed")
+        assert err.contains("updated")
+        assert err.contains("docs")
+        assert err.contains("post-update failed (exit code 9)")
+        assert err.contains("update boom")
+        assert !err.contains("\x1b")
+        assert !std.sys.Fs.exists("$home/clone-ran")?
+        assert git_head(home, "$home/work/Team/docs")? == new_commit
+    }
+}
+
+test "hooks do not run for archived or blocked repositories" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs", "legacy"])?
+        let clone_recorder = "printf '%s' \"$$MUSTER_EVENT\" > $home/clone-$$MUSTER_REPO"
+        let update_recorder = "printf '%s' \"$$MUSTER_EVENT\" > $home/update-$$MUSTER_REPO"
+        let args: Vec<str> = ["org", "team", "--post-clone", clone_recorder, "--post-update", update_recorder]
+        let _ = invoke(home, args, "", 0)?
+        assert read_trimmed("$home/clone-docs")? == "cloned"
+        assert !std.sys.Fs.exists("$home/clone-legacy")?
+        assert !std.sys.Fs.exists("$home/update-docs")?
+        assert !std.sys.Fs.exists("$home/update-legacy")?
+        assert entries("$home/work/Team")? == ["docs"]
+
+        let local_commit = git_commit(home, "$home/work/Team/docs", "local")?
+        let _ = git_commit(home, "$home/source", "second")?
+        clear_markers(home, ["clone-docs", "clone-legacy", "update-docs", "update-legacy"])?
+        let (out, err) = invoke_both(home, args, [], 1)?
+        assert out.contains("1 blocked")
+        assert err.contains("blocked")
+        assert err.contains("docs")
+        for name in ["clone-docs", "clone-legacy", "update-docs", "update-legacy"] {
+            assert !std.sys.Fs.exists("$home/$name")?
+        }
+        assert git_head(home, "$home/work/Team/docs")? == local_commit
+    }
+}
+
+

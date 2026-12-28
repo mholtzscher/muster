@@ -124,3 +124,199 @@ test "selected settings are type checked before domain constraints" {
         assert parse_error(args)? == "workers must be positive"
     }
 }
+
+test "hook precedence runs CLI, env, target table, then top level" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        let none = parse(argv(["org", "acme"]))?
+        assert none.hooks.post_clone is .None && none.hooks.post_update is .None
+        std.sys.write_text(path,
+            "post_clone = 'top-clone'\npost_update = 'top-update'\n[org.acme]\npost_clone = 'org-clone'\npost_update = 'org-update'")?
+        let target = parse(argv(["org", "acme"]))?
+        assert target.hooks.post_clone == .Some("org-clone")
+        assert target.hooks.post_update == .Some("org-update")
+        let top_user = parse(argv(["user", "acme"]))?
+        assert top_user.hooks.post_clone == .Some("top-clone")
+        assert top_user.hooks.post_update == .Some("top-update")
+        let top_other = parse(argv(["org", "other"]))?
+        assert top_other.hooks.post_clone == .Some("top-clone")
+        assert top_other.hooks.post_update == .Some("top-update")
+        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
+        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
+        let env = parse(argv(["org", "acme"]))?
+        assert env.hooks.post_clone == .Some("env-clone")
+        assert env.hooks.post_update == .Some("env-update")
+        let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone"]))?
+        assert cli.hooks.post_clone == .Some("cli-clone")
+        assert cli.hooks.post_update == .Some("env-update")
+        let cli_both = parse(argv(["user", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"]))?
+        assert cli_both.hooks.post_clone == .Some("cli-clone")
+        assert cli_both.hooks.post_update == .Some("cli-update")
+        let cli_empty = parse(argv(["org", "acme", "--post-clone", "", "--post-update", ""]))?
+        assert cli_empty.hooks.post_clone is .None && cli_empty.hooks.post_update is .None
+        std.sys.Env.Test.unset("MUSTER_POST_CLONE")
+        std.sys.Env.Test.unset("MUSTER_POST_UPDATE")
+        let target_again = parse(argv(["org", "acme"]))?
+        assert target_again.hooks.post_clone == .Some("org-clone")
+        assert target_again.hooks.post_update == .Some("org-update")
+    }
+}
+
+test "empty env and empty target-table hooks disable lower levels" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path,
+            "post_clone = 'top-clone'\npost_update = 'top-update'\n[org.acme]\npost_clone = ''")?
+        let target_empty = parse(argv(["org", "acme"]))?
+        assert target_empty.hooks.post_clone is .None
+        assert target_empty.hooks.post_update == .Some("top-update")
+        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "")
+        let env_empty = parse(argv(["org", "acme"]))?
+        assert env_empty.hooks.post_clone is .None && env_empty.hooks.post_update is .None
+        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
+        let env_wins = parse(argv(["org", "acme"]))?
+        assert env_wins.hooks.post_clone == .Some("env-clone")
+        assert env_wins.hooks.post_update is .None
+        let user_top = parse(argv(["user", "acme", "--post-update", "cli-update"]))?
+        assert user_top.hooks.post_clone == .Some("env-clone")
+        assert user_top.hooks.post_update == .Some("cli-update")
+    }
+}
+
+test "no-hooks bypasses env, config hooks and invalid hook TOML values" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "post_clone = 42\npost_update = true\n[org]\nacme = 'bad'")?
+        assert parse_error(["org", "acme"])? == "org.acme must be a table in config.toml"
+        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
+        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
+        let skipped = parse(argv(["org", "acme", "--no-hooks"]))?
+        assert skipped.hooks.post_clone is .None && skipped.hooks.post_update is .None
+        std.sys.Env.Test.unset("MUSTER_POST_CLONE")
+        std.sys.Env.Test.unset("MUSTER_POST_UPDATE")
+        std.sys.write_text(path, "org = 'bad'\npost_clone = 42")?
+        assert parse_error(["org", "acme"])? == "org must be a table in config.toml"
+        let skipped_section = parse(argv(["org", "acme", "--no-hooks"]))?
+        assert skipped_section.hooks.post_clone is .None && skipped_section.hooks.post_update is .None
+        std.sys.write_text(path, "post_clone = 42\npost_update = []")?
+        assert parse_error(["user", "acme"])? == "post_clone must be a string in config.toml"
+        let skipped_top = parse(argv(["user", "acme", "--no-hooks"]))?
+        assert skipped_top.hooks.post_clone is .None && skipped_top.hooks.post_update is .None
+        std.sys.write_text(path, "[org.Acme]\npost_clone = 'a'\n[org.acme]\npost_clone = 'b'")?
+        assert parse_error(["org", "acme"])? == "duplicate org.acme table in config.toml"
+        let skipped_duplicate = parse(argv(["org", "acme", "--no-hooks"]))?
+        assert skipped_duplicate.hooks.post_clone is .None && skipped_duplicate.hooks.post_update is .None
+    }
+}
+
+test "target table login matching ignores ASCII case" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "[org.ACME]\npost_clone = 'org-hook'\n[user.AcMe]\npost_update = 'user-hook'")?
+        assert parse(argv(["org", "acme"]))?.hooks.post_clone == .Some("org-hook")
+        assert parse(argv(["org", "AcMe"]))?.hooks.post_clone == .Some("org-hook")
+        assert parse(argv(["user", "ACME"]))?.hooks.post_update == .Some("user-hook")
+        assert parse(argv(["user", "acme"]))?.hooks.post_clone is .None
+        assert parse(argv(["org", "acme"]))?.hooks.post_update is .None
+        assert parse(argv(["org", "other"]))?.hooks.post_clone is .None
+    }
+}
+
+test "duplicate case-equivalent target tables fail" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "[org.Acme]\npost_clone = 'a'\n[org.acme]\npost_clone = 'b'\npost_update = 'b'")?
+        assert parse_error(["org", "acme"])? == "duplicate org.acme table in config.toml"
+        assert parse_error(["org", "ACME"])? == "duplicate org.ACME table in config.toml"
+        let user = parse(argv(["user", "acme"]))?
+        assert user.hooks.post_clone is .None && user.hooks.post_update is .None
+        let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"]))?
+        assert cli.hooks.post_clone == .Some("cli-clone")
+        assert cli.hooks.post_update == .Some("cli-update")
+        assert parse_error(["org", "acme", "--post-clone", "cli-clone"])? == "duplicate org.acme table in config.toml"
+    }
+}
+
+test "non-table and non-string winning hook TOML values fail precisely" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "org = 'bad'\npost_clone = 'top-clone'")?
+        assert parse_error(["org", "acme"])? == "org must be a table in config.toml"
+        assert parse(argv(["user", "acme"]))?.hooks.post_clone == .Some("top-clone")
+        std.sys.write_text(path, "user = 42")?
+        assert parse_error(["user", "acme"])? == "user must be a table in config.toml"
+        std.sys.write_text(path, "[org]\nacme = 42")?
+        assert parse_error(["org", "acme"])? == "org.acme must be a table in config.toml"
+        std.sys.write_text(path, "[user]\nacme = []")?
+        assert parse_error(["user", "acme"])? == "user.acme must be a table in config.toml"
+        std.sys.write_text(path, "[org.acme]\npost_clone = 42")?
+        assert parse_error(["org", "acme"])? == "org.acme.post_clone must be a string in config.toml"
+        std.sys.write_text(path, "[org.acme]\npost_clone = 'org-clone'\npost_update = true")?
+        assert parse_error(["org", "acme"])? == "org.acme.post_update must be a string in config.toml"
+        std.sys.write_text(path, "[user.acme]\npost_update = 42")?
+        assert parse_error(["user", "acme"])? == "user.acme.post_update must be a string in config.toml"
+        std.sys.write_text(path, "post_clone = 42\npost_update = 'top-update'")?
+        assert parse_error(["user", "acme"])? == "post_clone must be a string in config.toml"
+        std.sys.write_text(path, "post_clone = 'top-clone'\npost_update = []")?
+        assert parse_error(["org", "other"])? == "post_update must be a string in config.toml"
+        std.sys.write_text(path, "post_clone = 42\npost_update = true\n[org.acme]\npost_clone = []\npost_update = 42")?
+        let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"]))?
+        assert cli.hooks.post_clone == .Some("cli-clone")
+        assert cli.hooks.post_update == .Some("cli-update")
+        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
+        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
+        let env = parse(argv(["org", "acme"]))?
+        assert env.hooks.post_clone == .Some("env-clone")
+        assert env.hooks.post_update == .Some("env-update")
+    }
+}
+
+test "org and user target tables are isolated" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "post_clone = 'top-clone'\npost_update = 'top-update'\n[org.acme]\npost_clone = 'org-hook'\n[user.acme]\npost_clone = 'user-hook'\npost_update = 'user-update'")?
+        let org = parse(argv(["org", "acme"]))?
+        assert org.hooks.post_clone == .Some("org-hook")
+        assert org.hooks.post_update == .Some("top-update")
+        let user = parse(argv(["user", "acme"]))?
+        assert user.hooks.post_clone == .Some("user-hook")
+        assert user.hooks.post_update == .Some("user-update")
+        let org_other = parse(argv(["org", "other"]))?
+        assert org_other.hooks.post_clone == .Some("top-clone")
+        assert org_other.hooks.post_update == .Some("top-update")
+        let user_other = parse(argv(["user", "other"]))?
+        assert user_other.hooks.post_clone == .Some("top-clone")
+        assert user_other.hooks.post_update == .Some("top-update")
+    }
+}
+
+test "non-UTF-8 hook env values fail instead of falling through to config" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "post_clone = 'top-clone'\npost_update = 'top-update'")?
+        std.sys.Env.Test.set_bytes("MUSTER_POST_CLONE", [255])?
+        assert parse_error(["user", "acme"])? == "MUSTER_POST_CLONE must be valid UTF-8"
+        std.sys.Env.Test.unset("MUSTER_POST_CLONE")
+        std.sys.Env.Test.set_bytes("MUSTER_POST_UPDATE", [255, 65])?
+        assert parse_error(["user", "acme"])? == "MUSTER_POST_UPDATE must be valid UTF-8"
+        let cli = parse(argv(["user", "acme", "--post-update", "cli-update"]))?
+        assert cli.hooks.post_update == .Some("cli-update")
+        assert cli.hooks.post_clone == .Some("top-clone")
+    }
+}

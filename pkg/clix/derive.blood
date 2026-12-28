@@ -18,8 +18,8 @@ pub struct Attributes {
     attrs: clix.Attributes,
     outputs: ["impl clix.internal.Root for {T}"],
     uses: [clix.internal.Root, clix.internal.Group, clix.root, clix.sub, clix.selected, cli.chosen,
-        clix.path, clix.add_positional, clix.add_value, clix.add_switch, clix.present, clix.positional,
-        clix.resolve_str, clix.resolve_bool, clix.resolve_u64],
+        clix.path, clix.add_positional, clix.add_value, clix.add_switch, clix.add_cli_value, clix.present, clix.positional,
+        clix.optional_str, clix.resolve_str, clix.resolve_bool, clix.resolve_u64],
 )
 pub trait Command {}
 
@@ -37,8 +37,8 @@ pub trait clix.internal.Root {
     clix.derive_options,
     attrs: clix.Attributes,
     outputs: ["impl clix.internal.Group for {T}"],
-    uses: [clix.internal.Group, clix.path, clix.add_positional, clix.add_value, clix.add_switch, clix.present, clix.positional,
-        clix.resolve_str, clix.resolve_bool, clix.resolve_u64],
+    uses: [clix.internal.Group, clix.path, clix.add_positional, clix.add_value, clix.add_switch, clix.add_cli_value, clix.present, clix.positional,
+        clix.optional_str, clix.resolve_str, clix.resolve_bool, clix.resolve_u64],
 )
 pub trait Options {}
 

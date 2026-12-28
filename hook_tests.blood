@@ -1,0 +1,468 @@
+namespace muster
+
+priv fn hook_repo() -> muster.identity.RepoId fails { muster.identity.IdentityError } {
+    muster.identity.RepoId.new("Owner", "project")?
+}
+
+priv fn cloned_event(path: str) -> HookEvent fails { muster.identity.IdentityError } {
+    HookEvent.Cloned { repo: hook_repo()?, path: path.clone(), branch: .None }
+}
+
+priv fn updated_event(path: str) -> HookEvent fails { muster.identity.IdentityError } {
+    HookEvent.Updated {
+        repo: hook_repo()?,
+        path: path.clone(),
+        branch: "main",
+        old_commit: muster.git.hook_commit("a81fc23000000000000000000000000000000000"),
+        new_commit: muster.git.hook_commit("d932abc000000000000000000000000000000000"),
+    }
+}
+
+priv fn reset_event(path: str) -> HookEvent fails { muster.identity.IdentityError } {
+    HookEvent.Reset {
+        repo: hook_repo()?,
+        path: path.clone(),
+        branch: "main",
+        old_commit: muster.git.hook_commit("a81fc23000000000000000000000000000000000"),
+        new_commit: muster.git.hook_commit("d932abc000000000000000000000000000000000"),
+    }
+}
+
+priv fn env_unsets(args: Vec<str>, key: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == "-u" && args[i + 1] == key { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn any_starts_with(args: Vec<str>, prefix: str) -> bool {
+    for arg in args {
+        if arg.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn assert_scrubs_hook_env(args: Vec<str>) {
+    // Only regression-prone keys are pinned here; the env-dump execution
+    // tests prove the full scrub behavior against a live child process.
+    for key in [
+        "GIT_DIR", "GIT_CONFIG", "GIT_SUPER_PREFIX", "MUSTER_OLD_COMMIT",
+        "MUSTER_POST_CLONE", "MUSTER_POST_UPDATE",
+    ] {
+        assert env_unsets(args, key)
+    }
+    assert args.contains("GIT_TERMINAL_PROMPT=0")
+    assert args.contains("GCM_INTERACTIVE=never")
+    assert args[args.len() - 4] == "/bin/sh"
+    assert args[args.len() - 3] == "-c"
+    assert args[args.len() - 2] == "--"
+}
+
+test "hook args for a clone with a branch set event fields and scrub ambient env" {
+    let event = HookEvent.Cloned {
+        repo: hook_repo()?,
+        path: "/tmp/Owner/project",
+        branch: .Some("topic"),
+    }
+    let args = hook_args("make setup", event)
+    assert_scrubs_hook_env(args)
+    assert args.contains("MUSTER_EVENT=cloned")
+    assert args.contains("MUSTER_OWNER=Owner")
+    assert args.contains("MUSTER_REPO=project")
+    assert args.contains("MUSTER_PATH=/tmp/Owner/project")
+    assert args.contains("MUSTER_BRANCH=topic")
+    assert !any_starts_with(args, "MUSTER_OLD_COMMIT=")
+    assert !any_starts_with(args, "MUSTER_NEW_COMMIT=")
+    assert args[args.len() - 1] == "make setup"
+}
+
+test "hook args for a clone without a branch omit branch and commit fields" {
+    let event = cloned_event("/tmp/Owner/project")?
+    let args = hook_args("make setup", event)
+    assert_scrubs_hook_env(args)
+    assert args.contains("MUSTER_EVENT=cloned")
+    assert !any_starts_with(args, "MUSTER_BRANCH=")
+    assert !any_starts_with(args, "MUSTER_OLD_COMMIT=")
+    assert !any_starts_with(args, "MUSTER_NEW_COMMIT=")
+}
+
+test "hook args for an update set branch and both commits after scrubbing" {
+    let args = hook_args("make check", updated_event("/tmp/Owner/project")?)
+    assert_scrubs_hook_env(args)
+    assert args.contains("MUSTER_EVENT=updated")
+    assert args.contains("MUSTER_OWNER=Owner")
+    assert args.contains("MUSTER_REPO=project")
+    assert args.contains("MUSTER_PATH=/tmp/Owner/project")
+    assert args.contains("MUSTER_BRANCH=main")
+    assert args.contains("MUSTER_OLD_COMMIT=a81fc23000000000000000000000000000000000")
+    assert args.contains("MUSTER_NEW_COMMIT=d932abc000000000000000000000000000000000")
+    assert args[args.len() - 1] == "make check"
+}
+
+test "hook args for a reset use the reset event with branch and both commits" {
+    let args = hook_args("make check", reset_event("/tmp/Owner/project")?)
+    assert_scrubs_hook_env(args)
+    assert args.contains("MUSTER_EVENT=reset")
+    assert args.contains("MUSTER_BRANCH=main")
+    assert args.contains("MUSTER_OLD_COMMIT=a81fc23000000000000000000000000000000000")
+    assert args.contains("MUSTER_NEW_COMMIT=d932abc000000000000000000000000000000000")
+}
+
+test "hook stderr strips ANSI escapes and normalizes progress line endings" {
+    let bytes = std.bytes.of_str("\x1b[31mred\x1b[0m\r\nplain\x1b]0;title\x07\x1b[2Kdone\rtwo\nthree\x1b[31")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "three"
+    assert tail == "red\nplaindone\ntwo\nthree"
+}
+
+test "hook stderr strips OSC sequences terminated by ST" {
+    let bytes = std.bytes.of_str("a\x1b]8;;https://example.org\x1b\\b\n")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "ab"
+    assert tail == "ab"
+}
+
+test "hook stderr escapes control and bidi characters" {
+    let bytes = std.bytes.of_str("a\x07b\tc\u{202e}d\u{feff}e\x7ff\x1b")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "a\\u{0007}b\\tc\\u{202e}d\\u{feff}e\\u{007f}f\\u{001b}"
+    assert tail == last
+}
+
+test "hook stderr redacts credential-bearing lines" {
+    let bytes = std.bytes.of_str("fatal: https://user:secret@github.com/Owner/project.git\nleaked ghp_abc123 here\npat github_pat_xyz here\nsee https://github.com/Owner/project below\n")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "see https://github.com/Owner/project below"
+    assert tail == "[redacted]\n[redacted]\n[redacted]\nsee https://github.com/Owner/project below"
+    assert !tail.contains("secret")
+    assert !tail.contains("ghp_")
+    assert !tail.contains("github_pat_")
+}
+
+test "hook stderr replaces invalid UTF-8 instead of dropping lines" {
+    let bytes: Vec<u8> = [104, 105, 132, 10, 111, 107, 255, 10]
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "ok\u{fffd}"
+    assert tail == "hi\u{fffd}\nok\u{fffd}"
+}
+
+test "hook stderr ignores empty and whitespace-only output" {
+    let (last, tail) = sanitize_hook_stderr(std.bytes.of_str("").view_of())
+    assert last == ""
+    assert tail == ""
+    let bytes = std.bytes.of_str("  \n\t\n \r\n")
+    let (last2, tail2) = sanitize_hook_stderr(bytes.view_of())
+    assert last2 == ""
+    assert tail2 == ""
+}
+
+test "hook stderr tail keeps only the last twenty lines" {
+    let input = ""
+    for i in 0..25 {
+        if i > 0 { input.push("\n") }
+        input.push("line-$i")
+    }
+    let bytes = std.bytes.of_str(input)
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "line-24"
+    assert tail.starts_with("line-5\n")
+    assert tail.ends_with("line-24")
+    assert !tail.contains("line-4\n")
+}
+
+test "hook stderr last line is bounded to 144 bytes" {
+    let long = ""
+    for _ in 0..200 { long.push("a") }
+    let bytes = std.bytes.of_str("short\n$long")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last.len() == 144
+    assert last.ends_with("...")
+    assert last.starts_with("aaaaaaaaaa")
+    assert tail.starts_with("short\n")
+    assert tail.ends_with(long)
+}
+
+test "hook stderr tail is bounded to 4096 bytes" {
+    let input = ""
+    for i in 0..25 {
+        if i > 0 { input.push("\n") }
+        for _ in 0..300 { input.push("b") }
+        input.push("-$i")
+    }
+    let bytes = std.bytes.of_str(input)
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert tail.len() <= 4096
+    assert tail.starts_with("...")
+    assert tail.ends_with("-24")
+    assert last.len() == 144
+    assert last.ends_with("...")
+}
+
+test "run_hook returns NotRun when the matching hook is not configured" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks { post_clone: .Some("pwd"), post_update: .None }
+        assert run_hook(hooks, updated_event(dir)?) is .NotRun
+        assert run_hook(hooks, reset_event(dir)?) is .NotRun
+        assert run_hook(Hooks.none(), cloned_event(dir)?) is .NotRun
+    }
+}
+
+test "run_hook runs a clone hook in the repo directory with its env" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks {
+            post_clone: .Some("pwd -P > pwd.txt; env > env.txt"),
+            post_update: .None,
+        }
+        let event = HookEvent.Cloned { repo: hook_repo()?, path: dir.clone(), branch: .None }
+        assert run_hook(hooks, event) is .Ok
+        assert std.sys.Fs.read_text("$dir/pwd.txt")?.trim() == dir
+        let env_text = std.sys.Fs.read_text("$dir/env.txt")?
+        assert env_text.contains("MUSTER_EVENT=cloned")
+        assert env_text.contains("MUSTER_OWNER=Owner")
+        assert env_text.contains("MUSTER_REPO=project")
+        assert env_text.contains("MUSTER_PATH=$dir")
+        assert env_text.contains("GIT_TERMINAL_PROMPT=0")
+        assert env_text.contains("GCM_INTERACTIVE=never")
+        assert env_text.contains("PATH=")
+        assert !env_text.contains("MUSTER_BRANCH=")
+        assert !env_text.contains("MUSTER_OLD_COMMIT=")
+        assert !env_text.contains("MUSTER_NEW_COMMIT=")
+        assert !env_text.contains("GIT_DIR=")
+    }
+}
+
+test "run_hook runs update and reset hooks with branch and commit env" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks {
+            post_clone: .None,
+            post_update: .Some("pwd -P > pwd.txt; env > env.txt"),
+        }
+        assert run_hook(hooks, updated_event(dir)?) is .Ok
+        assert std.sys.Fs.read_text("$dir/pwd.txt")?.trim() == dir
+        let env_text = std.sys.Fs.read_text("$dir/env.txt")?
+        assert env_text.contains("MUSTER_EVENT=updated")
+        assert env_text.contains("MUSTER_BRANCH=main")
+        assert env_text.contains("MUSTER_OLD_COMMIT=a81fc23000000000000000000000000000000000")
+        assert env_text.contains("MUSTER_NEW_COMMIT=d932abc000000000000000000000000000000000")
+
+        assert run_hook(hooks, reset_event(dir)?) is .Ok
+        let env_text = std.sys.Fs.read_text("$dir/env.txt")?
+        assert env_text.contains("MUSTER_EVENT=reset")
+        assert env_text.contains("MUSTER_BRANCH=main")
+        assert env_text.contains("MUSTER_OLD_COMMIT=a81fc23000000000000000000000000000000000")
+        assert env_text.contains("MUSTER_NEW_COMMIT=d932abc000000000000000000000000000000000")
+    }
+}
+
+test "run_hook reports a failing hook with kind status and stderr" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let hooks = Hooks {
+            post_clone: .Some("echo first-error >&2; echo second-error >&2; exit 3"),
+            post_update: .None,
+        }
+        let status = run_hook(hooks, cloned_event(tmp.path())?)
+        match status {
+            .Failed(f) => {
+                match f.failure {
+                    .Terminated(.Code { code }) => assert code == 3,
+                    _ => assert false,
+                }
+                assert f.last_line == "second-error"
+                assert f.stderr_tail == "first-error\nsecond-error"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "run_hook_with_timeout reports a timed out hook" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let hooks = Hooks { post_clone: .None, post_update: .Some("sleep 5") }
+        let status = run_hook_with_timeout(hooks, updated_event(tmp.path())?, 150_000_000)
+        match status {
+            .Failed(f) => {
+                assert f.failure is .Timeout
+                assert f.last_line == ""
+                assert f.stderr_tail == ""
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "hook command starting with a dash is not parsed as a sh option" {
+    let args = hook_args("-no-such-command-xyz", cloned_event("/tmp/Owner/project")?)
+    assert args[args.len() - 2] == "--"
+    assert args[args.len() - 1] == "-no-such-command-xyz"
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks { post_clone: .Some("-no-such-command-xyz"), post_update: .None }
+        match run_hook(hooks, cloned_event(dir)?) {
+            .Failed(f) => {
+                match f.failure {
+                    .Terminated(.Code { code }) => assert code == 127,
+                    _ => assert false,
+                }
+                assert f.last_line.contains("-no-such-command-xyz")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "run_hook discards large stdout and gives the hook closed stdin" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks {
+            post_clone: .Some("if read line; then echo got-stdin > stdin.txt; else echo eof > stdin.txt; fi; dd if=/dev/zero bs=1024 count=2000 2>/dev/null"),
+            post_update: .None,
+        }
+        assert run_hook(hooks, cloned_event(dir)?) is .Ok
+        assert std.sys.Fs.read_text("$dir/stdin.txt")?.trim() == "eof"
+    }
+}
+
+test "run_hook reports truncated when stderr exceeds the capture bound" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks {
+            post_clone: .Some("dd if=/dev/zero bs=1024 count=2000 >&2"),
+            post_update: .None,
+        }
+        match run_hook(hooks, cloned_event(dir)?) {
+            .Failed(f) => {
+                assert f.failure is .Truncated
+                assert f.stderr_tail.len() <= 4096
+                assert f.last_line.len() <= 144
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "run_hook scrubs ambient git and muster env from the hook environment" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let hooks = Hooks { post_clone: .Some("env > env.txt"), post_update: .None }
+        assert run_hook(hooks, cloned_event(dir)?) is .Ok
+        let env_text = std.sys.Fs.read_text("$dir/env.txt")?
+        assert env_text.contains("MUSTER_EVENT=cloned")
+        assert !env_text.contains("GIT_DIR=")
+        assert !env_text.contains("GIT_CONFIG=")
+        assert !env_text.contains("MUSTER_OLD_COMMIT=")
+        assert !env_text.contains("MUSTER_POST_CLONE=")
+        assert !env_text.contains("MUSTER_POST_UPDATE=")
+    }
+}
+
+test "run_hook reports spawn failure for a missing working directory" {
+    provide { std.sys.Host } {
+        let hooks = Hooks { post_clone: .Some("pwd"), post_update: .None }
+        match run_hook(hooks, cloned_event("/nonexistent/muster-dir-xyz/project")?) {
+            .Failed(f) => assert f.failure is .Spawn,
+            _ => assert false,
+        }
+    }
+}
+
+test "run_hook reports signal termination of the hook shell" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let dir = tmp.path()
+        let kill_cmd = "kill -9 $"
+        kill_cmd.push("$")
+        let hooks = Hooks { post_clone: .Some(kill_cmd), post_update: .None }
+        match run_hook(hooks, cloned_event(dir)?) {
+            .Failed(f) => match f.failure {
+                .Terminated(.Signal { number }) => assert number == 9,
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "hook stderr keeps lines after unterminated CSI and OSC sequences" {
+    let bytes = std.bytes.of_str("err\x1b[31\nnext-error\nosc\x1b]0;title\nthird-error\n")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "third-error"
+    assert tail == "err\nnext-error\nosc\nthird-error"
+}
+
+test "hook stderr ends an unterminated OSC at the next escape sequence" {
+    let bytes = std.bytes.of_str("a\x1b]0;title\x1b[31mred\n")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "ared"
+    assert tail == "ared"
+}
+
+test "hook stderr redacts oauth tokens and authorization headers" {
+    let bytes = std.bytes.of_str("leaked gho_abc123 here\nAuthorization: Bearer secret-token\nbearer abcdef\nsee https://github.com/Owner/project below\n")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "see https://github.com/Owner/project below"
+    assert tail == "[redacted]\n[redacted]\n[redacted]\nsee https://github.com/Owner/project below"
+    assert !tail.contains("gho_")
+    assert !tail.contains("secret-token")
+    assert !tail.contains("abcdef")
+}
+
+test "hook stderr bounds keep multi-byte characters intact" {
+    let long = ""
+    for _ in 0..200 { long.push("é") }
+    let bytes = std.bytes.of_str(long)
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last.len() == 143
+    assert last.ends_with("...")
+    assert !last.contains("\u{fffd}")
+    assert tail.len() == 400
+    assert tail.starts_with("ééé")
+    let input = ""
+    for i in 0..25 {
+        if i > 0 { input.push("\n") }
+        for _ in 0..150 { input.push("é") }
+        input.push("-$i")
+    }
+    let bytes2 = std.bytes.of_str(input)
+    let (last2, tail2) = sanitize_hook_stderr(bytes2.view_of())
+    assert tail2.len() <= 4096
+    assert tail2.starts_with("...")
+    assert tail2.ends_with("-24")
+    assert !tail2.contains("\u{fffd}")
+    assert last2.len() <= 144
+}
+
+test "hook stderr tail preserves leading indentation" {
+    let bytes = std.bytes.of_str("  indented error\n\tsecond\n")
+    let (last, tail) = sanitize_hook_stderr(bytes.view_of())
+    assert last == "second"
+    assert tail == "  indented error\n\\tsecond"
+}
+namespace muster.git
+
+priv fn hook_commit(value: str) -> CommitId {
+    CommitId { value: value.clone() }
+}

@@ -87,19 +87,19 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, option
 priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: bool)
     needs { std.sys.Stdio } fails { RunError } {
     if render_result(result, verbose, color) is .Some(line) {
-        match result.outcome {
-            .Blocked(_) | .Failed(_) => {
-                std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch {
-                    std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
-                }
-            },
-            _ => stdout("$line\n")?,
+        if result.outcome.is_error() {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch {
+                std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
+            }
+        } else {
+            stdout("$line\n")?
         }
     }
     batch.results.push(move result)
 }
 
-priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
+
+priv fn apply_resets(mut batch: Batch, hooks: Hooks, verbose: bool, color: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError } {
     let count = batch.resets.len()
     if count == 0 { return }
@@ -112,7 +112,19 @@ priv fn apply_resets(mut batch: Batch, verbose: bool, color: bool)
     let resets = std.mem.replace(mut batch.resets, [])
     for pending in move resets {
         let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
-            .Ok(result) => applied(move result, .Reset),
+            .Ok(.Applied) => {
+                let absolute = absolute_path(pending.repo.path().to_owned())
+                let event = HookEvent.Reset {
+                    repo: pending.repo.id().to_owned(),
+                    path: absolute,
+                    branch: pending.plan.update.branch,
+                    old_commit: pending.plan.update.current_commit,
+                    new_commit: pending.plan.update.target_commit,
+                }
+                let hook = run_hook(hooks, event)
+                Outcome.Reset(hook)
+            },
+            .Ok(.Blocked(reason)) => Outcome.Blocked(reason),
             .Err(err) => Outcome.Failed(err),
         }
         let result = RepoResult { id: pending.repo.id().to_owned(), outcome }

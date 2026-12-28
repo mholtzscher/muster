@@ -13,17 +13,17 @@ priv fn visible_branch(text: str) -> str {
     escaped_field(text)
 }
 
-priv fn escaped_field(text: str) -> str {
-    if text.contains("://") || text.contains("ghp_") || text.contains("github_pat_") {
-        return "[redacted]"
-    }
+// Shared by escaped_field and hook.blood's sanitize_hook_line: printable
+// text survives; whitespace controls get short escapes and every other
+// control or bidi character becomes \u{xxxx}. A max_bytes of 0 is unbounded.
+priv fn escape_display(text: str, max_bytes: u64) -> str {
     let out = ""
     let i: u64 = 0
     while i < text.len() {
         let decoded = std.text.decode_char(text, i)
         let c = decoded.c
         let end = i + decoded.len
-        if out.len() >= 144 {
+        if max_bytes > 0 && out.len() >= max_bytes {
             out.push("...")
             break
         }
@@ -50,15 +50,21 @@ priv fn escaped_field(text: str) -> str {
     out
 }
 
+priv fn escaped_field(text: str) -> str {
+    if text.contains("://") || text.contains("ghp_") || text.contains("github_pat_") {
+        return "[redacted]"
+    }
+    escape_display(text, 144)
+}
+
 priv fn tool_name(tool: Tool) -> str {
     match tool { .Git => "git", .Gh => "gh" }
 }
 
-// Do not forward subprocess detail: it may contain secrets or raw stderr.
-priv fn diagnostic(d: Diagnostic) -> str {
-    let reason = match d.failure {
+priv fn failure_reason(failure: ProcessFailure, timeout_text: str) -> str {
+    match failure {
         .Spawn => "could not start",
-        .Timeout => "timed out",
+        .Timeout => timeout_text.clone(),
         .Truncated => "output truncated",
         .InvalidOutput => "invalid output",
         .Terminated(status) => match status {
@@ -67,6 +73,11 @@ priv fn diagnostic(d: Diagnostic) -> str {
             .Unknown => "unknown termination status",
         },
     }
+}
+
+// Do not forward subprocess detail: it may contain secrets or raw stderr.
+priv fn diagnostic(d: Diagnostic) -> str {
+    let reason = failure_reason(d.failure, "timed out")
     "${tool_name(d.tool)}: $reason"
 }
 
@@ -174,12 +185,42 @@ priv fn result_line(name: str, label: str, code: str, color: bool, detail: str) 
     line
 }
 
+priv fn hook_failure_text(kind: str, err: HookFailure) -> str {
+    let timeout_text = "timed out after ${HOOK_TIMEOUT_NS / 1_000_000_000}s"
+    let reason = failure_reason(err.failure, timeout_text)
+    if err.last_line.is_empty() { return "$kind failed ($reason)" }
+    "$kind failed ($reason): ${err.last_line}"
+}
+
+priv fn with_hook_tail(line: str, err: HookFailure, verbose: bool) -> str {
+    let out = line.clone()
+    if verbose && !err.stderr_tail.is_empty() {
+        for tail_line in err.stderr_tail.split("\n") {
+            out.push("\n    ")
+            out.push(tail_line)
+        }
+    }
+    out
+}
+
 priv fn render_result(result: RepoResult, verbose: bool, color: bool) -> Option<str> {
     let name = result.id.name()
     let line = match result.outcome {
-        .Cloned => result_line(name, "cloned", "32", color, ""),
-        .FastForwarded(n) => result_line(name, "updated", "36", color, commit_text(n)),
-        .Reset => result_line(name, "reset", "35", color, ""),
+        .Cloned(.NotRun | .Ok) => result_line(name, "cloned", "32", color, ""),
+        .Cloned(.Failed(err)) => {
+            let detail = hook_failure_text("post-clone", err)
+            with_hook_tail(result_line(name, "cloned", "32", color, detail), err, verbose)
+        },
+        .FastForwarded { commits, hook: .NotRun | .Ok } => result_line(name, "updated", "36", color, commit_text(commits)),
+        .FastForwarded { commits, hook: .Failed(err) } => {
+            let detail = "${commit_text(commits)}; ${hook_failure_text("post-update", err)}"
+            with_hook_tail(result_line(name, "updated", "36", color, detail), err, verbose)
+        },
+        .Reset(.NotRun | .Ok) => result_line(name, "reset", "35", color, ""),
+        .Reset(.Failed(err)) => {
+            let detail = hook_failure_text("post-update", err)
+            with_hook_tail(result_line(name, "reset", "35", color, detail), err, verbose)
+        },
         .Blocked(why) => result_line(name, "blocked", "33", color, blocked_text(why)),
         .Failed(err) => result_line(name, "failed", "31", color, failure_text(err)),
         .Skipped(why) => {
@@ -218,11 +259,13 @@ pub fn render_summary(report: Report) -> str {
     let skipped: u64 = 0
     let blocked: u64 = 0
     let failed: u64 = 0
+    let hook_failed: u64 = 0
     for result in report.results {
+        if result.outcome.hook_failed() { hook_failed += 1 }
         match result.outcome {
-            .Cloned => { cloned += 1 },
-            .FastForwarded(_) => { updated += 1 },
-            .Reset => { reset += 1 },
+            .Cloned(_) => { cloned += 1 },
+            .FastForwarded { .. } => { updated += 1 },
+            .Reset(_) => { reset += 1 },
             .Skipped(why) => match why {
                 .UpToDate => { current += 1 },
                 .Archived => { archived += 1 },
@@ -246,6 +289,7 @@ pub fn render_summary(report: Report) -> str {
         count_if_present(mut parts, skipped, "skipped")
         count_if_present(mut parts, blocked, "blocked")
         count_if_present(mut parts, failed, "failed")
+        count_if_present(mut parts, hook_failed, "hook failed")
     }
     let tenths = (report.elapsed_ns / 1000000 + 50) / 100
     let summary = std.text.join(parts, " · ")
@@ -254,10 +298,7 @@ pub fn render_summary(report: Report) -> str {
 
 pub fn exit_status(report: Report) -> u8 {
     for result in report.results {
-        match result.outcome {
-            .Blocked(_) | .Failed(_) => return 1,
-            _ => (),
-        }
+        if result.outcome.is_error() { return 1 }
     }
     0
 }

@@ -1,0 +1,240 @@
+namespace muster
+
+pub const HOOK_TIMEOUT_NS: u64 = 60_000_000_000
+pub const HOOK_LAST_LINE_BYTES: u64 = 144
+pub const HOOK_TAIL_LINES: u64 = 20
+pub const HOOK_TAIL_BYTES: u64 = 4096
+
+priv const HOOK_CAPTURE_BYTES: u64 = 1_048_576
+
+pub enum HookEvent {
+    Cloned { repo: muster.identity.RepoId, path: str, branch: Option<str> },
+    Updated {
+        repo: muster.identity.RepoId,
+        path: str,
+        branch: str,
+        old_commit: muster.git.CommitId,
+        new_commit: muster.git.CommitId,
+    },
+    Reset {
+        repo: muster.identity.RepoId,
+        path: str,
+        branch: str,
+        old_commit: muster.git.CommitId,
+        new_commit: muster.git.CommitId,
+    },
+}
+
+pub fn HookEvent.path(event: HookEvent) -> view str {
+    match event {
+        .Cloned { path, .. } => path,
+        .Updated { path, .. } => path,
+        .Reset { path, .. } => path,
+    }
+}
+
+pub fn HookEvent.command_for(event: HookEvent, hooks: Hooks) -> Option<str> {
+    match event {
+        .Cloned { .. } => match hooks.post_clone {
+            .Some(cmd) => .Some(cmd.clone()),
+            .None => .None,
+        },
+        .Updated { .. } | .Reset { .. } => match hooks.post_update {
+            .Some(cmd) => .Some(cmd.clone()),
+            .None => .None,
+        },
+    }
+}
+
+// Absolute form of `path` for MUSTER_PATH and the hook working directory.
+// Falls back to the path as given when it cannot be resolved.
+pub fn absolute_path(path: str) -> str needs { std.sys.Fs } {
+    let fallback = path.clone()
+    let resolved = std.path.resolve(path) catch {
+        std.sys.IoError { .. } => fallback,
+    }
+    resolved
+}
+
+priv fn hook_args(command: str, event: HookEvent) -> Vec<str> {
+    let args: Vec<str> = []
+    for key in git_env_omit() {
+        args.push("-u")
+        args.push(key.clone())
+    }
+    for key in [
+        "MUSTER_EVENT", "MUSTER_OWNER", "MUSTER_REPO", "MUSTER_PATH",
+        "MUSTER_BRANCH", "MUSTER_OLD_COMMIT", "MUSTER_NEW_COMMIT",
+        "MUSTER_POST_CLONE", "MUSTER_POST_UPDATE",
+    ] {
+        args.push("-u")
+        args.push(key.clone())
+    }
+    args.push("GIT_TERMINAL_PROMPT=0")
+    args.push("GCM_INTERACTIVE=never")
+    let event_name = match event {
+        .Cloned { .. } => "cloned",
+        .Updated { .. } => "updated",
+        .Reset { .. } => "reset",
+    }
+    args.push("MUSTER_EVENT=$event_name")
+    match event {
+        .Cloned { repo, path, branch } => {
+            args.push("MUSTER_OWNER=${repo.owner()}")
+            args.push("MUSTER_REPO=${repo.name()}")
+            args.push("MUSTER_PATH=$path")
+            match branch {
+                .Some(name) => args.push("MUSTER_BRANCH=$name"),
+                .None => (),
+            }
+        },
+        .Updated { repo, path, branch, old_commit, new_commit } |
+        .Reset { repo, path, branch, old_commit, new_commit } => {
+            args.push("MUSTER_OWNER=${repo.owner()}")
+            args.push("MUSTER_REPO=${repo.name()}")
+            args.push("MUSTER_PATH=$path")
+            args.push("MUSTER_BRANCH=$branch")
+            args.push("MUSTER_OLD_COMMIT=${old_commit.value()}")
+            args.push("MUSTER_NEW_COMMIT=${new_commit.value()}")
+        },
+    }
+    args.push("/bin/sh")
+    args.push("-c")
+    args.push("--")
+    args.push(command.clone())
+    args
+}
+
+// Drop CSI and OSC escape sequences byte-wise, before UTF-8 decoding.
+priv fn strip_ansi(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 91 {
+            i += 2
+            while i < bytes.len() && bytes[i] >= 0x20 && bytes[i] <= 0x3f { i += 1 }
+            if i < bytes.len() && bytes[i] >= 0x40 && bytes[i] <= 0x7e { i += 1 }
+        } else if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 93 {
+            i += 2
+            while i < bytes.len() {
+                if bytes[i] == 7 {
+                    i += 1
+                    break
+                }
+                if bytes[i] == 10 || bytes[i] == 13 { break }
+                if bytes[i] == 27 {
+                    if i + 1 < bytes.len() && bytes[i + 1] == 92 { i += 2 }
+                    break
+                }
+                i += 1
+            }
+        } else {
+            out.push(bytes[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn sanitize_hook_line(text: str) -> str {
+    // `://` requires `@` here so public URLs survive while credential URLs redact.
+    if text.contains("://") && text.contains("@") { return "[redacted]" }
+    let lowered = std.text.ascii_lower_str(text)
+    if lowered.contains("authorization:") || lowered.contains("bearer ") {
+        return "[redacted]"
+    }
+    if text.contains("ghp_") || text.contains("gho_") || text.contains("ghu_") ||
+        text.contains("ghs_") || text.contains("ghr_") || text.contains("github_pat_") {
+        return "[redacted]"
+    }
+    escape_display(text, 0)
+}
+
+priv fn bound_prefix(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let cut = text.floor_char_boundary(max_bytes - 3)
+    let out = ""
+    out.push(text[..cut])
+    out.push("...")
+    out
+}
+
+priv fn bound_tail(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let start: u64 = text.len() - (max_bytes - 3)
+    while start < text.len() && !text.is_char_boundary(start) { start += 1 }
+    let out = "..."
+    out.push(text[start..])
+    out
+}
+
+priv fn sanitize_hook_stderr(bytes: [u8]) -> (str, str) {
+    let stripped = strip_ansi(bytes)
+    let text = std.text.from_utf8_lossy(stripped.view_of())
+    let normalized = text.replace("\r\n", "\n")
+    let normalized = normalized.replace("\r", "\n")
+    let kept: Vec<str> = []
+    for raw in normalized.lines() {
+        if !raw.trim().is_empty() { kept.push(raw.trim_end().clone()) }
+    }
+    if kept.is_empty() { return ("", "") }
+    let last_line = bound_prefix(
+        sanitize_hook_line(kept[kept.len() - 1].trim()),
+        HOOK_LAST_LINE_BYTES,
+    )
+    let first = if kept.len() > HOOK_TAIL_LINES { kept.len() - HOOK_TAIL_LINES } else { 0 }
+    let tail = ""
+    let i: u64 = first
+    while i < kept.len() {
+        if i > first { tail.push("\n") }
+        tail.push(sanitize_hook_line(kept[i]))
+        i += 1
+    }
+    (last_line, bound_tail(tail, HOOK_TAIL_BYTES))
+}
+
+pub fn run_hook(hooks: Hooks, event: HookEvent) -> HookStatus needs { std.sys.Process } {
+    run_hook_with_timeout(hooks, event, HOOK_TIMEOUT_NS)
+}
+
+priv fn run_hook_with_timeout(hooks: Hooks, event: HookEvent, timeout_ns: u64) -> HookStatus
+    needs { std.sys.Process } {
+    let .Some(command) = event.command_for(hooks) else { return .NotRun }
+    let path = event.path().to_owned()
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = hook_args(command, event)
+    cmd.cwd = path
+    cmd.stdout = .Null
+    cmd.timeout_ns = timeout_ns
+    let output = std.sys.run_bytes(cmd, HOOK_CAPTURE_BYTES) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut {
+                return .Failed(HookFailure { failure: .Timeout, last_line: "", stderr_tail: "" })
+            }
+            return .Failed(HookFailure { failure: .Spawn, last_line: "", stderr_tail: "" })
+        },
+    }
+    if output.spawn.is_some() {
+        return .Failed(HookFailure { failure: .Spawn, last_line: "", stderr_tail: "" })
+    }
+    if output.timed_out {
+        return .Failed(HookFailure { failure: .Timeout, last_line: "", stderr_tail: "" })
+    }
+    if output.truncated {
+        let (last_line, stderr_tail) = sanitize_hook_stderr(output.stderr.view_of())
+        return .Failed(HookFailure {
+            failure: .Truncated,
+            last_line,
+            stderr_tail,
+        })
+    }
+    let .Code { code: 0 } = output.status else {
+        let (last_line, stderr_tail) = sanitize_hook_stderr(output.stderr.view_of())
+        return .Failed(HookFailure {
+            failure: .Terminated(output.status),
+            last_line,
+            stderr_tail,
+        })
+    }
+    .Ok
+}
