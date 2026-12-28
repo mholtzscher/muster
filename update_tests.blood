@@ -164,6 +164,64 @@ test "prepared transaction aborts on a late collision and releases both refs" {
     }
 }
 
+test "prepared fast-forward keeps collision detail while direct call stays stale" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        std.sys.write_text(tmp.join("leaf")?, "local")?
+        let result = fast_forward_prepared(repo, plan)?
+        let .Blocked(.FileCollision(paths)) = result else { assert false; return }
+        assert paths.len() == 1 && paths[0] == "leaf"
+        assert std.sys.Fs.read_text(tmp.join("leaf")?)? == "local"
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
+        assert !std.sys.Fs.exists(tmp.join(".git/refs/heads/main.lock")?)?
+        assert !std.sys.Fs.exists(tmp.join(".git/refs/remotes/origin/main.lock")?)?
+        assert !std.sys.Fs.exists(tmp.join(".git/HEAD.lock")?)?
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        std.sys.Fs.rename(tmp.join("leaf")?, tmp.join("keep")?)?
+        assert fast_forward_prepared(repo, plan)? is .Applied
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.target_commit.value
+    }
+}
+
+test "prepared fast-forward keeps indeterminate and HEAD.lock detail" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        std.sys.write_text(tmp.join(".git/MERGE_HEAD")?, plan.current_commit.value)?
+        assert fast_forward_prepared(repo, plan)? is .Blocked(.IndeterminateSafety(.Merge))
+        std.sys.Fs.rename(tmp.join(".git/MERGE_HEAD")?, tmp.join(".git/HEAD.lock")?)?
+        assert fast_forward_prepared(repo, plan)? is .Blocked(.IndeterminateSafety(.HeadLock))
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        std.sys.Fs.rename(tmp.join(".git/HEAD.lock")?, tmp.join("headlock")?)?
+        assert fast_forward_prepared(repo, plan)? is .Applied
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.target_commit.value
+    }
+}
+
+test "prepared fast-forward reports a replaced checkout identity" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let path = tmp.join("checkout")?
+        std.sys.Fs.make_dir_all(path)?
+        let repo = update_fixture(path)?
+        let plan = update_fixture_plan(path)?
+        let saved = tmp.join("saved")?
+        std.sys.Fs.rename(path, saved)?
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.rename("$saved/.git", "$path/.git")?
+        std.sys.Fs.rename("$saved/.gitignore", "$path/.gitignore")?
+        assert fast_forward_prepared(repo, plan)? is .Blocked(.IndeterminateSafety(.IdentityChanged))
+        assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
+        assert !std.sys.Fs.exists("$path/leaf")?
+    }
+}
+
 test "same origin and commits cannot authorize replacement root or metadata" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
