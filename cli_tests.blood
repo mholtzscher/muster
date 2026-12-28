@@ -20,7 +20,9 @@ test "user defaults" {
     assert opts.mode is .Sync
     assert opts.directory == "."
     assert opts.workers == 8
-    assert !opts.verbose && !opts.include_archived
+    assert !opts.verbose && !opts.filter.include_archived && opts.filter.include_forks
+    assert opts.filter.visibility is .All
+    assert opts.filter.include.is_empty() && opts.filter.exclude.is_empty()
     assert opts.hooks.post_clone is .None && opts.hooks.post_update is .None
 }
 
@@ -36,7 +38,7 @@ test "organization flags and mode selection" {
     assert opts.mode is .CloneOnly
     assert opts.directory == "a b"
     assert opts.workers == 1
-    assert opts.verbose && opts.include_archived
+    assert opts.verbose && opts.filter.include_archived
     assert parse_isolated(argv(["user", "u", "--force-update"]))?.mode is .ForceUpdate
 }
 
@@ -76,6 +78,8 @@ test "malformed arguments return usage code 2" {
     assert usage_error(argv(["org", "a", "--force-update", "--clone-only"]))?
     assert usage_error(argv(["user", "a", "--no-verbose", "--verbose"]))?
     assert usage_error(argv(["org", "a", "--include-archived", "--no-include-archived"]))?
+    assert usage_error(argv(["org", "a", "--include-forks", "--no-include-forks"]))?
+    assert usage_error(argv(["org", "a", "--no-include-forks", "--include-forks"]))?
     assert usage_error(argv(["org", "a", "--clone-only", "--force-update"]))?
     assert usage_error(argv(["user", "a", "--verbose", "--no-verbose"]))?
     assert usage_error(argv(["org", "a", "--no-include-archived", "--include-archived"]))?
@@ -192,4 +196,75 @@ test "git child args scrub ambient config redirection" {
     ] {
         assert env_unsets(args, key)
     }
+}
+
+priv fn invalid_options(words: Vec<str>) -> str fails { RunError } {
+    try {
+        let _ = parse_isolated(argv(words))?
+        ""
+    } catch {
+        RunError.InvalidOptions(message) => message.clone(),
+        clix.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
+        _ => ?,
+    }
+}
+
+test "filter CLI flags parse toggles, visibility and repeated patterns" {
+    let opts = parse_isolated(argv(["org", "acme", "--include", "docs-*", "--include", "api-*",
+        "--exclude", "docs-secret", "--no-include-forks", "--include-archived",
+        "--visibility", "Private"]))?
+    assert opts.filter.include_archived && !opts.filter.include_forks
+    assert opts.filter.visibility is .Private
+    assert opts.filter.include.len() == 2
+    assert pattern_text(opts.filter.include[0]) == "docs-*" && pattern_text(opts.filter.include[1]) == "api-*"
+    assert opts.filter.exclude.len() == 1 && pattern_text(opts.filter.exclude[0]) == "docs-secret"
+    let defaults = parse_isolated(argv(["user", "a", "--include-forks", "--no-include-archived",
+        "--visibility", "all"]))?
+    assert defaults.filter.include_forks && !defaults.filter.include_archived
+    assert defaults.filter.visibility is .All
+    let public = parse_isolated(argv(["user", "a", "--visibility", "PUBLIC"]))?
+    assert public.filter.visibility is .Public
+    let internal = parse_isolated(argv(["user", "a", "--visibility", "internal"]))?
+    assert internal.filter.visibility is .Internal
+}
+
+test "filter CLI empty pattern clears and invalid patterns fail" {
+    let cleared = parse_isolated(argv(["user", "a", "--include", "", "--exclude", ""]))?
+    assert cleared.filter.include.is_empty() && cleared.filter.exclude.is_empty()
+    assert invalid_options(["user", "a", "--visibility", "hidden"])? ==
+        "visibility must be all, public, private, or internal"
+    assert invalid_options(["user", "a", "--visibility", ""])? ==
+        "visibility must be all, public, private, or internal"
+    assert invalid_options(["user", "a", "--include", "a", "--include", ""])? ==
+        "include contains an invalid pattern"
+    assert invalid_options(["user", "a", "--exclude", "a\nb"])? ==
+        "exclude contains an invalid pattern"
+}
+
+priv fn filter_help(words: Vec<str>) -> bool {
+    try {
+        let _ = parse_isolated(argv(words))?
+        false
+    } catch {
+        clix.Usage { code, message, .. } => code == 0 && message.contains("--include-archived") &&
+            message.contains("--no-include-archived") && message.contains("--include-forks") &&
+            message.contains("--no-include-forks") && message.contains("--visibility") &&
+            message.contains("--include") && message.contains("--exclude") &&
+            message.contains("PATTERN") && message.contains("LEVEL") &&
+            message.contains("--include <PATTERN>") && message.contains("--exclude <PATTERN>") &&
+            message.contains("--visibility <LEVEL>") && message.contains("[default: true]") &&
+            message.contains("[default: all]") && !message.contains("--no-filters") &&
+            !message.contains("[default: false]") && !message.contains("[default: ]"),
+        RunError.InvalidOptions(_) => false,
+        RunError.MissingTool(_) => false,
+        RunError.AuthenticationFailed(_) => false,
+        RunError.DiscoveryFailed(_) => false,
+        RunError.InvalidDestination(_) => false,
+        RunError.OutputFailed(_) => false,
+    }
+}
+
+test "filter flags appear cleanly in subcommand help" {
+    assert filter_help(["org", "--help"])
+    assert filter_help(["user", "--help"])
 }

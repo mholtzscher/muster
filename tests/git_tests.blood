@@ -386,14 +386,17 @@ test "mixed results" {
         let f = setup(tmp.path())?
         f.add("private", Options { missing: true, private: true })?
         std.sys.Fs.make_dir_all(f.add("occupied")?)?
-        f.add("archive", Options { archived: true })?
+        let archive = f.add("archive", Options { archived: true })?
         let good = f.add("good")?
         let duplicate = f.rows[3].clone()
         f.rows.push(move duplicate)
         let out = f.sync([], 1)?
-        for result in ["1 cloned", "1 skipped (archived)", "1 blocked", "1 failed"] {
+        for result in ["1 cloned", "1 filtered", "1 blocked", "1 failed"] {
             assert out.split(result).len() == 2
         }
+        assert out.contains("3 of 4 repositories")
+        assert !out.contains("skipped (archived)")
+        assert !std.sys.Fs.exists(archive)?
         assert std.sys.Fs.exists("$good/.git")?
         f.rows = f.rows.slice(2, f.rows.len())
         let _ = f.sync()?
@@ -546,7 +549,10 @@ test "archive and fetch scope" {
         let live = f.add("live")?
         let archive = f.add("legacy", Options { archived: true })?
         f.publish("live", "topic")?
-        f.sync()?
+        let first = f.sync()?
+        assert first.contains("1 of 2 repositories")
+        assert first.contains("1 filtered")
+        assert !first.contains("skipped (archived)")
         assert !std.sys.Fs.exists(archive)?
         f.sync(["--clone-only", "--include-archived"])?
         let old = f.state(archive)?

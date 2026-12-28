@@ -227,7 +227,6 @@ priv fn render_result(result: RepoResult, verbose: bool, color: bool) -> Option<
             if !verbose { return .None }
             match why {
                 .UpToDate => result_line(name, "current", "2", color, ""),
-                .Archived => result_line(name, "skipped", "2", color, "archived"),
                 .AlreadyCloned => result_line(name, "skipped", "2", color, "already cloned"),
                 .UnbornBranch => result_line(name, "skipped", "2", color, "unborn branch"),
             }
@@ -255,7 +254,6 @@ pub fn render_summary(report: Report) -> str {
     let updated: u64 = 0
     let reset: u64 = 0
     let current: u64 = 0
-    let archived: u64 = 0
     let skipped: u64 = 0
     let blocked: u64 = 0
     let failed: u64 = 0
@@ -268,7 +266,6 @@ pub fn render_summary(report: Report) -> str {
             .Reset(_) => { reset += 1 },
             .Skipped(why) => match why {
                 .UpToDate => { current += 1 },
-                .Archived => { archived += 1 },
                 _ => { skipped += 1 },
             },
             .Blocked(_) => { blocked += 1 },
@@ -276,17 +273,20 @@ pub fn render_summary(report: Report) -> str {
         }
     }
     let parts: Vec<str> = []
-    if report.results.is_empty() {
+    if report.results.is_empty() && report.filtered == 0 {
         parts.push("No repositories found")
+    } else if report.results.is_empty() {
+        parts.push("${report.filtered} filtered")
     } else if current == report.results.len() {
         parts.push("$current up to date")
+        count_if_present(mut parts, report.filtered, "filtered")
     } else {
         count_if_present(mut parts, cloned, "cloned")
         count_if_present(mut parts, updated, "updated")
         count_if_present(mut parts, reset, "reset")
         count_if_present(mut parts, current, "current")
-        count_if_present(mut parts, archived, "skipped (archived)")
         count_if_present(mut parts, skipped, "skipped")
+        count_if_present(mut parts, report.filtered, "filtered")
         count_if_present(mut parts, blocked, "blocked")
         count_if_present(mut parts, failed, "failed")
         count_if_present(mut parts, hook_failed, "hook failed")

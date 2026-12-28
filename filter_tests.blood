@@ -1,0 +1,181 @@
+namespace muster
+
+priv fn sample_repo(name: str, archived: bool, fork: bool, visibility: Visibility) -> Repository
+    fails { muster.identity.IdentityError } {
+    Repository {
+        id: muster.identity.RepoId.new("org", name.clone())?,
+        default_branch: .None,
+        archived,
+        fork,
+        visibility,
+    }
+}
+
+priv fn glob_matches(pattern: str, name: str) -> bool fails { PatternError } {
+    GlobPattern.new(pattern)?.matches(name)
+}
+
+priv fn sample_filter() -> RepoFilter {
+    RepoFilter {
+        include: [],
+        exclude: [],
+        include_archived: false,
+        include_forks: true,
+        visibility: .All,
+    }
+}
+
+priv fn sample_patterns(raws: Vec<str>) -> Vec<GlobPattern> fails { PatternError } {
+    let patterns: Vec<GlobPattern> = []
+    for raw in raws { patterns.push(GlobPattern.new(raw)?) }
+    patterns
+}
+
+test "glob pattern construction rejects empty and control characters" {
+    assert (try GlobPattern.new("")) is .Err(.Empty)
+    assert (try GlobPattern.new("a\0b")) is .Err(.Invalid)
+    assert (try GlobPattern.new("a\nb")) is .Err(.Invalid)
+    assert (try GlobPattern.new("a\rb")) is .Err(.Invalid)
+    assert glob_matches("docs-*", "docs-guide")?
+    assert glob_matches("*", "anything")?
+    assert glob_matches("?", "x")?
+}
+
+test "glob matching is exact and ASCII case-insensitive" {
+    assert glob_matches("docs", "docs")?
+    assert glob_matches("Docs", "dOcS")?
+    assert glob_matches("MY-REPO", "my-repo")?
+    assert glob_matches("a.b_c-d", "A.B_C-D")?
+    assert !glob_matches("docs", "doc")?
+    assert !glob_matches("docs", "docsx")?
+    assert !glob_matches("a.b", "axb")?
+    assert !glob_matches("a_b", "a-b")?
+    assert !glob_matches("Ä", "ä")?
+}
+
+test "glob star matches empty and any run of characters" {
+    assert glob_matches("*", "")?
+    assert glob_matches("*", "anything")?
+    assert glob_matches("*", "**")?
+    assert glob_matches("*b", "*ab")?
+    assert glob_matches("docs-*", "docs-")?
+    assert glob_matches("docs-*", "docs-guide")?
+    assert glob_matches("*-guide", "x-guide")?
+    assert glob_matches("*guide*", "my-guides")?
+    assert glob_matches("a*b*c", "aXbYc")?
+    assert glob_matches("a**b", "ab")?
+    assert glob_matches("**", "abc")?
+    assert !glob_matches("docs-*", "other-guide")?
+    assert !glob_matches("a*b", "ba")?
+    assert !glob_matches("a*b*c", "acb")?
+}
+
+test "glob question mark matches exactly one character" {
+    assert glob_matches("do?s", "docs")?
+    assert glob_matches("???", "abc")?
+    assert glob_matches("a?", "a-")?
+    assert !glob_matches("do?s", "dos")?
+    assert !glob_matches("do?s", "doocs")?
+    assert !glob_matches("???", "ab")?
+    assert glob_matches("?", "é")?
+    assert !glob_matches("?", "éé")?
+}
+
+test "repeated stars do not hang on pathological patterns" {
+    assert glob_matches("*a*a*a*b", "aaab")?
+    assert !glob_matches("*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    assert !glob_matches("*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+}
+
+test "visibility filter parses case-insensitively and rejects unknown values" {
+    assert VisibilityFilter.parse("all") is .Some(.All)
+    assert VisibilityFilter.parse("ALL") is .Some(.All)
+    assert VisibilityFilter.parse("Public") is .Some(.Public)
+    assert VisibilityFilter.parse("PUBLIC") is .Some(.Public)
+    assert VisibilityFilter.parse("private") is .Some(.Private)
+    assert VisibilityFilter.parse("Private") is .Some(.Private)
+    assert VisibilityFilter.parse("internal") is .Some(.Internal)
+    assert VisibilityFilter.parse("INTERNAL") is .Some(.Internal)
+    assert VisibilityFilter.parse("hidden") is .None
+    assert VisibilityFilter.parse("") is .None
+    assert VisibilityFilter.parse(" public") is .None
+    assert VisibilityFilter.parse("public ") is .None
+}
+
+test "visibility filter allows only the selected visibility besides all" {
+    let .Some(all) = VisibilityFilter.parse("all") else { assert false; return }
+    assert all.allows(.Public) && all.allows(.Private) && all.allows(.Internal)
+    let .Some(public) = VisibilityFilter.parse("public") else { assert false; return }
+    assert public.allows(.Public) && !public.allows(.Private) && !public.allows(.Internal)
+    let .Some(private) = VisibilityFilter.parse("private") else { assert false; return }
+    assert !private.allows(.Public) && private.allows(.Private) && !private.allows(.Internal)
+    let .Some(internal) = VisibilityFilter.parse("internal") else { assert false; return }
+    assert !internal.allows(.Public) && !internal.allows(.Private) && internal.allows(.Internal)
+}
+
+test "repo filter defaults exclude archived but keep forks and all visibilities" {
+    let filter = sample_filter()
+    assert filter.include.is_empty() && filter.exclude.is_empty()
+    assert !filter.include_archived && filter.include_forks
+    assert filter.visibility is .All
+    assert filter.matches(sample_repo("docs", false, false, .Public)?)
+    assert !filter.matches(sample_repo("old-docs", true, false, .Public)?)
+    assert filter.matches(sample_repo("fork-docs", false, true, .Public)?)
+    assert filter.matches(sample_repo("secret-docs", false, false, .Private)?)
+    assert filter.matches(sample_repo("corp-docs", false, false, .Internal)?)
+}
+
+test "include patterns use OR semantics and exclude overrides include" {
+    let filter = sample_filter()
+    filter.include = sample_patterns(["docs-*", "api-*"])?
+    filter.exclude = sample_patterns(["docs-secret"])?
+    assert filter.matches(sample_repo("docs-guide", false, false, .Public)?)
+    assert filter.matches(sample_repo("Docs-Handbook", false, false, .Public)?)
+    assert filter.matches(sample_repo("api-client", false, false, .Public)?)
+    assert !filter.matches(sample_repo("web-app", false, false, .Public)?)
+    assert !filter.matches(sample_repo("docs-secret", false, false, .Public)?)
+    assert !filter.matches(sample_repo("docs-old", true, false, .Public)?)
+}
+
+test "repo filter honors fork and visibility settings combined" {
+    let filter = sample_filter()
+    filter.include_forks = false
+    assert !filter.matches(sample_repo("fork-docs", false, true, .Public)?)
+    assert filter.matches(sample_repo("docs", false, false, .Public)?)
+    let .Some(private_visibility) = VisibilityFilter.parse("private") else { assert false; return }
+    filter.visibility = private_visibility
+    assert !filter.matches(sample_repo("docs", false, false, .Public)?)
+    assert filter.matches(sample_repo("secret-docs", false, false, .Private)?)
+    assert !filter.matches(sample_repo("corp-docs", false, false, .Internal)?)
+    filter.include_archived = true
+    assert filter.matches(sample_repo("old-secret", true, false, .Private)?)
+    let .Some(internal_visibility) = VisibilityFilter.parse("internal") else { assert false; return }
+    filter.visibility = internal_visibility
+    assert filter.matches(sample_repo("corp-docs", false, false, .Internal)?)
+    assert !filter.matches(sample_repo("secret-docs", false, false, .Private)?)
+}
+
+test "apply_filter preserves order and counts excluded repositories" {
+    let repos: Vec<Repository> = [
+        sample_repo("alpha", false, false, .Public)?,
+        sample_repo("beta", true, false, .Public)?,
+        sample_repo("gamma", false, true, .Public)?,
+        sample_repo("delta", false, false, .Private)?,
+    ]
+    let defaults = apply_filter(repos, sample_filter())
+    assert defaults.matched.len() == 3 && defaults.excluded == 1
+    assert defaults.matched[0].id.name() == "alpha"
+    assert defaults.matched[1].id.name() == "gamma"
+    assert defaults.matched[2].id.name() == "delta"
+    let none = sample_filter()
+    none.include = sample_patterns(["zzz-*"])?
+    let empty = apply_filter(repos, none)
+    assert empty.matched.is_empty() && empty.excluded == 4
+    let everything = sample_filter()
+    everything.include_archived = true
+    let all = apply_filter(repos, everything)
+    assert all.matched.len() == 4 && all.excluded == 0
+    assert all.matched[3].id.name() == "delta"
+    let no_repos = apply_filter([], sample_filter())
+    assert no_repos.matched.is_empty() && no_repos.excluded == 0
+}

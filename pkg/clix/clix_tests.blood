@@ -46,6 +46,44 @@ priv struct HookApp {
     post_update: Option<str>,
 }
 
+@derive(Copy, clix.Command)
+@clix.Command(name: "test-app")
+priv struct ToggleApp {
+    /// Include archived repositories.
+    @clix.Command(cli_only: true, negative_help: "Exclude archived repositories.")
+    include_archived: Option<bool>,
+    /// Include forks.
+    @clix.Command(cli_only: true)
+    include_forks: Option<bool>,
+}
+
+@derive(clix.Command)
+@clix.Command(name: "test-app")
+priv struct FilterApp {
+    /// Include repositories matching this pattern.
+    @clix.Command(cli_only: true, value_name: "PATTERN")
+    include: Vec<str>,
+    /// Exclude repositories matching this pattern.
+    @clix.Command(cli_only: true, value_name: "PATTERN")
+    exclude: Vec<str>,
+}
+
+@derive(clix.Options)
+priv struct ArchiveGroup {
+    /// Include archived repositories.
+    @clix.Options(cli_only: true, negative_help: "Exclude archived repositories.")
+    include_archived: Option<bool>,
+    /// Include repositories matching this pattern.
+    @clix.Options(cli_only: true, value_name: "PATTERN")
+    patterns: Vec<str>,
+}
+
+@derive(clix.Command)
+@clix.Command(name: "test-app")
+priv struct GroupToggleApp {
+    archive: ArchiveGroup,
+}
+
 priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     let args: Vec<std.bytes.Bytes> = []
     for word in words {
@@ -251,5 +289,102 @@ test "cli-only string options work inside an options group" {
         std.sys.Env.Test.set("TEST_APP_HOOKS_POST_CLONE", "env")
         assert clix.parse_bytes<GroupHookApp>(argv([]))?.hooks.post_clone is .None
         assert clix.parse_bytes<GroupHookApp>(argv(["--hooks-post-clone", "cli"]))?.hooks.post_clone == .Some("cli")
+    }
+}
+
+priv fn toggle_usage(words: Vec<str>) -> Option<clix.Usage> needs { std.sys.Env, std.sys.Fs } fails { clix.Invalid } {
+    try {
+        let _ = clix.parse_bytes<ToggleApp>(argv(words))?
+        .None
+    } catch {
+        clix.Usage { code, message } => .Some(clix.Usage { code: code, message: message.clone() }),
+        _ => ?,
+    }
+}
+
+priv fn filter_usage(words: Vec<str>) -> Option<clix.Usage> needs { std.sys.Env, std.sys.Fs } fails { clix.Invalid } {
+    try {
+        let _ = clix.parse_bytes<FilterApp>(argv(words))?
+        .None
+    } catch {
+        clix.Usage { code, message } => .Some(clix.Usage { code: code, message: message.clone() }),
+        _ => ?,
+    }
+}
+
+test "cli-only bool toggles decode omitted, positive and negative and conflict" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("include_archived = true\ninclude_forks = false")?
+        std.sys.Env.Test.set("TEST_APP_INCLUDE_ARCHIVED", "false")
+        std.sys.Env.Test.set("TEST_APP_INCLUDE_FORKS", "true")
+        let absent = clix.parse_bytes<ToggleApp>(argv([]))?
+        assert absent.include_archived is .None && absent.include_forks is .None
+        let passed = clix.parse_bytes<ToggleApp>(argv(["--include-archived", "--no-include-forks"]))?
+        assert passed.include_archived == .Some(true) && passed.include_forks == .Some(false)
+        let negative = clix.parse_bytes<ToggleApp>(argv(["--no-include-archived"]))?
+        assert negative.include_archived == .Some(false) && negative.include_forks is .None
+        assert toggle_usage(["--include-archived", "--no-include-archived"])? is .Some(clix.Usage { code: 2, .. })
+        assert toggle_usage(["--no-include-archived", "--include-archived"])? is .Some(clix.Usage { code: 2, .. })
+    }
+}
+
+test "cli-only bool toggle help uses negative help and has no default suffix" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let .Some(help) = toggle_usage(["--help"])? else {
+            assert false
+            return
+        }
+        assert help.code == 0 && help.message.contains("--include-archived")
+        assert help.message.contains("--no-include-archived")
+        assert help.message.contains("--no-include-forks")
+        assert help.message.contains("Exclude archived repositories.")
+        assert !help.message.contains("[default:")
+    }
+}
+
+test "cli-only bool toggles and string lists work inside an options group" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("archive = { include_archived = true, patterns = ['file'] }")?
+        std.sys.Env.Test.set("TEST_APP_ARCHIVE_INCLUDE_ARCHIVED", "false")
+        std.sys.Env.Test.set("TEST_APP_ARCHIVE_PATTERNS", "env")
+        let absent = clix.parse_bytes<GroupToggleApp>(argv([]))?
+        assert absent.archive.include_archived is .None && absent.archive.patterns.is_empty()
+        let passed = clix.parse_bytes<GroupToggleApp>(argv(["--archive-include-archived", "--archive-patterns", "a"]))?
+        assert passed.archive.include_archived == .Some(true)
+        assert passed.archive.patterns.len() == 1 && passed.archive.patterns[0] == "a"
+        let negative = clix.parse_bytes<GroupToggleApp>(argv(["--no-archive-include-archived"]))?
+        assert negative.archive.include_archived == .Some(false)
+    }
+}
+
+test "cli-only string lists decode omitted, single, repeated and empty values and ignore env and file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        write_config("include = ['file']\nexclude = ['file']")?
+        std.sys.Env.Test.set("TEST_APP_INCLUDE", "env")
+        std.sys.Env.Test.set("TEST_APP_EXCLUDE", "env")
+        let absent = clix.parse_bytes<FilterApp>(argv([]))?
+        assert absent.include.is_empty() && absent.exclude.is_empty()
+        let single = clix.parse_bytes<FilterApp>(argv(["--include", "a"]))?
+        assert single.include.len() == 1 && single.include[0] == "a" && single.exclude.is_empty()
+        let repeated = clix.parse_bytes<FilterApp>(argv(["--include", "a", "--include", "b", "--exclude", "c"]))?
+        assert repeated.include.len() == 2 && repeated.include[0] == "a" && repeated.include[1] == "b"
+        assert repeated.exclude.len() == 1 && repeated.exclude[0] == "c"
+        let empty = clix.parse_bytes<FilterApp>(argv(["--include", ""]))?
+        assert empty.include.len() == 1 && empty.include[0] == ""
+    }
+}
+
+test "cli-only string list help shows value name and has no default suffix" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let .Some(help) = filter_usage(["--help"])? else {
+            assert false
+            return
+        }
+        assert help.code == 0 && help.message.contains("--include") && help.message.contains("--exclude")
+        assert help.message.contains("PATTERN")
+        assert !help.message.contains("[default:")
     }
 }

@@ -11,6 +11,7 @@ priv struct GithubRow {
     @std.Json(raw)
     priv default_branch: str,
     priv archived: bool,
+    priv fork: bool,
     priv visibility: str,
     @std.Json(rename: "private")
     priv is_private: Option<bool>,
@@ -42,6 +43,26 @@ priv fn github_invalid(detail: str) -> RunError {
     .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput, detail: detail.clone() })
 }
 
+priv fn same_visibility(a: Visibility, b: Visibility) -> bool {
+    match a {
+        .Public => match b {
+            .Public => true,
+            .Private => false,
+            .Internal => false,
+        },
+        .Private => match b {
+            .Public => false,
+            .Private => true,
+            .Internal => false,
+        },
+        .Internal => match b {
+            .Public => false,
+            .Private => false,
+            .Internal => true,
+        },
+    }
+}
+
 priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
     let pages = std.json.decode<Vec<Vec<GithubRow>>>(text) catch {
         std.json.Bad { .. } => fail github_invalid("Malformed GitHub repository pages")
@@ -49,7 +70,6 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
     if pages.is_empty() { fail github_invalid("Missing GitHub repository page") }
     let repos: Vec<Repository> = []
     let seen: Map<str, u64> = Map.new()
-    let visibility: Vec<str> = []
     for page in pages {
         if page.is_empty() && pages.len() > 1 { fail github_invalid("Empty GitHub pagination page") }
         for row in page {
@@ -57,11 +77,17 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
             if !owner.eq_ignore_ascii_case(query.owner) || (!repos.is_empty() && repos[0].id.owner() != owner) {
                 fail github_invalid("Unexpected GitHub repository owner")
             }
-            if row.visibility != "public" && (query.public_only || (row.visibility != "private" && row.visibility != "internal")) {
+            let visibility: Visibility = match row.visibility {
+                "public" => .Public,
+                "private" => .Private,
+                "internal" => .Internal,
+                _ => fail github_invalid("Unexpected GitHub repository visibility"),
+            }
+            if query.public_only && !(visibility is .Public) {
                 fail github_invalid("Unexpected GitHub repository visibility")
             }
             if row.is_private is .Some(flag) {
-                if flag != (row.visibility != "public") {
+                if flag != !(visibility is .Public) {
                     fail github_invalid("Inconsistent GitHub repository visibility")
                 }
             }
@@ -81,14 +107,14 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
             if seen.lookup(key) is .Some(i) {
                 let previous = repos[i]
                 if previous.id.name() != row.name || previous.default_branch != branch ||
-                    previous.archived != row.archived || visibility[i] != row.visibility {
+                    previous.archived != row.archived || previous.fork != row.fork ||
+                    !same_visibility(previous.visibility, visibility) {
                     fail github_invalid("Conflicting GitHub repository entries")
                 }
                 continue
             }
             seen.insert(move key, repos.len())
-            visibility.push(row.visibility.clone())
-            repos.push(Repository { id, default_branch: branch, archived: row.archived })
+            repos.push(Repository { id, default_branch: branch, archived: row.archived, fork: row.fork, visibility })
         }
     }
     repos

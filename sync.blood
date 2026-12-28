@@ -12,20 +12,22 @@ pub fn sync(options: Options) -> Report
     } else {
         discover(options.target)?
     }
-    muster.git.prepare_root(options.directory, inventory.repositories)?
-    let total = inventory.repositories.len()
-    let owner = if total > 0 { inventory.repositories[0].id.owner().to_owned() } else {
-        login
-    }
-    let repos = if total == 1 { "repository" } else { "repositories" }
+    let discovered = inventory.repositories.len()
+    let owner = if discovered > 0 { inventory.repositories[0].id.owner().to_owned() } else { login }
+    let filtered = apply_filter(inventory.repositories, options.filter)
+    let matched_count = filtered.matched.len()
+    let matched = Discovery { repositories: move filtered.matched, protocol: inventory.protocol }
+    muster.git.prepare_root(options.directory, matched.repositories)?
+    let repos = if discovered == 1 { "repository" } else { "repositories" }
+    let repo_summary = if filtered.excluded > 0 { "$matched_count of $discovered $repos" } else { "$discovered $repos" }
     let count: u64 = options.workers
     let workers = if count == 1 { "worker" } else { "workers" }
-    stdout("$owner · $total $repos · $count $workers\n\n")?
+    stdout("$owner · $repo_summary · $count $workers\n\n")?
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let batch = Batch { results: [], resets: [] }
-    first_pass(mut batch, inventory, options, progress, color)?
+    first_pass(mut batch, matched, options, progress, color)?
     apply_resets(mut batch, options.hooks, options.verbose, color)?
-    Report { results: batch.results, elapsed_ns: std.sys.Clock.now() - start }
+    Report { results: batch.results, filtered: filtered.excluded, elapsed_ns: std.sys.Clock.now() - start }
 }
 
 pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
@@ -38,9 +40,6 @@ pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> J
 
 priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
     needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
-    if repo.archived && !options.include_archived {
-        return complete(repo, .Skipped(.Archived))
-    }
     let path = muster.git.repo_path(options.directory, repo.id)
     let state = muster.git.inspect(repo.id, path)?
     let local = match decide_inspection(options.mode, move state) {

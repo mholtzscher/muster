@@ -70,20 +70,27 @@ priv fn install(home: str, name: str, broken: bool) needs { std.sys.Env, std.sys
     let _ = run(home, tool("chmod"), ["755", "$home/bin/$name"], "", 0)?
 }
 
-priv fn setup(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn setup_rows(home: str, names: Vec<str>, forks: Vec<str>, privates: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.make_dir_all("$home/work")?
     std.sys.Fs.make_dir_all("$home/bin")?
     for name in ["git", "gh"] { install(home, name, false)? }
     let rows: Vec<str> = []
     for name in names {
         let archived = name == "legacy"
-        rows.push("{\"name\":\"$name\",\"owner\":{\"login\":\"Team\"},\"full_name\":\"Team/$name\",\"archived\":$archived,\"private\":false,\"visibility\":\"public\",\"default_branch\":\"main\",\"fork\":false}")
+        let fork = forks.contains(name)
+        let private = privates.contains(name)
+        let visibility = if private { "private" } else { "public" }
+        rows.push("{\"name\":\"$name\",\"owner\":{\"login\":\"Team\"},\"full_name\":\"Team/$name\",\"archived\":$archived,\"private\":$private,\"visibility\":\"$visibility\",\"default_branch\":\"main\",\"fork\":$fork}")
     }
     std.sys.write_text("$home/pages", "[[${std.text.join(rows, ",")}]]\n")?
 }
 
-priv fn seed(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    setup(home, names)?
+priv fn setup(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    setup_rows(home, names, [], [])?
+}
+
+priv fn seed_typed(home: str, names: Vec<str>, forks: Vec<str>, privates: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    setup_rows(home, names, forks, privates)?
     let git = tool("git")
     run(home, git, ["init", "-b", "main", "$home/source"], "", 0)?
     run(home, git, ["-C", "$home/source", "-c", "user.name=Test", "-c", "user.email=t@example.org",
@@ -94,6 +101,10 @@ priv fn seed(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
         for suffix in ["", ".git"] { config.push("insteadOf = https://github.com/Team/$name$suffix\n") }
     }
     std.sys.write_text("$home/transport", config)?
+}
+
+priv fn seed(home: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    seed_typed(home, names, [], [])?
 }
 
 priv fn words(text: str) -> str {
@@ -171,6 +182,11 @@ test "help without tools" {
                 assert text.contains("--include-archived include archived repositories.")
                 assert text.contains("--no-verbose disable verbose output.")
                 assert text.contains("--no-include-archived exclude archived repositories.")
+                assert text.contains("--include-forks include forked repositories")
+                assert text.contains("--no-include-forks exclude forked repositories")
+                assert options.contains("--visibility level filter repositories by visibility (all, public, private, internal)")
+                assert options.contains("--include pattern include repositories matching a glob pattern (repeatable)")
+                assert options.contains("--exclude pattern exclude repositories matching a glob pattern (repeatable)")
                 assert !text.contains("[default: false]")
                 assert text.contains("--force-update")
                 assert text.contains("local commit")
@@ -205,12 +221,16 @@ test "config defaults yield to environment and explicit flags" {
         let _ = invoke(home, args, "MUSTER_DIR=env", 0)?
         assert entries("$home/work/env/Team")? == ["docs", "legacy"]
         let skipped = invoke(home, args, "MUSTER_INCLUDE_ARCHIVED=false", 0)?
-        assert words(skipped).contains("skipped legacy archived")
+        assert !words(skipped).contains("skipped legacy archived")
+        assert skipped.contains("1 of 2 repositories")
+        assert skipped.contains("1 filtered")
 
         let flags: Vec<str> = ["org", "team", "--dir", "cli", "--workers", "5", "--no-verbose", "--no-include-archived"]
         let out = invoke(home, flags, "MUSTER_DIR=env", 0)?
         assert entries("$home/work/cli/Team")? == ["docs"]
-        assert out.contains("1 skipped (archived)")
+        assert out.contains("1 of 2 repositories")
+        assert out.contains("1 filtered")
+        assert !out.contains("skipped (archived)")
         assert !out.contains("legacy")
         assert invoke(home, flags, "MUSTER_WORKERS=3", 0)?.contains("5 workers")
     }
@@ -334,18 +354,20 @@ test "modes and reporting" {
         assert seconds(first)? >= 0.3
         let lines = [words(line) for line in first.lines()]
         assert lines.contains("cloned docs")
-        assert [line.clone() for line in lines if ordered(line, "Team", "2 repositories") && ordered(line, "2 repositories", "8 workers")].len() > 0
+        assert [line.clone() for line in lines if ordered(line, "Team", "1 of 2 repositories") && ordered(line, "1 of 2 repositories", "8 workers")].len() > 0
+        assert first.contains("1 cloned")
+        assert first.contains("1 filtered")
         let _ = entries("$owner/docs/.git")?
         assert !std.sys.Fs.exists("$owner/legacy")?
         for verbose in [false, true] {
             let flags = args.clone()
             if verbose { flags.push("--verbose") }
             let out = invoke(home, flags, "", 0)?
-            assert [line.clone() for line in out.lines() if ordered(line, "1 current", "1 skipped (archived)")].len() > 0
+            assert [line.clone() for line in out.lines() if ordered(line, "1 up to date", "1 filtered")].len() > 0
             let _ = seconds(out)?
             for label in ["0 cloned", "0 updated", "0 blocked", "0 failed", "checked"] { assert !out.contains(label) }
             assert words(out).contains("current docs") == verbose
-            assert words(out).contains("skipped legacy archived") == verbose
+            assert !words(out).contains("skipped legacy archived")
             if !verbose { assert !out.contains("docs") && !out.contains("legacy") }
         }
         args.push("--include-archived")
@@ -354,6 +376,84 @@ test "modes and reporting" {
         let _ = invoke(home, force, "", 0)?
         let _ = entries("$owner/legacy/.git")?
         assert invoke(home, args, "", 0)?.contains("2 up to date")
+    }
+}
+
+test "include and exclude globs, forks, and visibility filter before cloning" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed_typed(home, ["docs-guide", "Docs-Handbook", "api-client", "web-app", "fork-docs", "secret-docs"], ["fork-docs"], ["secret-docs"])?
+
+        let glob_args: Vec<str> = ["org", "team", "--dir", "glob", "--include", "DO?S-*", "--include", "API-*", "--exclude", "*HANDBOOK"]
+        let glob_out = invoke(home, glob_args, "", 0)?
+        assert glob_out.contains("Team · 2 of 6 repositories")
+        assert glob_out.contains("2 cloned")
+        assert glob_out.contains("4 filtered")
+        assert entries("$home/work/glob/Team")? == ["api-client", "docs-guide"]
+
+        let fork_out = invoke(home, ["org", "team", "--dir", "forks-yes", "--include", "FORK-*"], "", 0)?
+        assert fork_out.contains("Team · 1 of 6 repositories")
+        assert fork_out.contains("1 cloned")
+        assert fork_out.contains("5 filtered")
+        assert entries("$home/work/forks-yes/Team")? == ["fork-docs"]
+
+        let no_fork_out = invoke(home, ["org", "team", "--dir", "forks-no", "--no-include-forks"], "", 0)?
+        assert no_fork_out.contains("Team · 5 of 6 repositories")
+        assert no_fork_out.contains("1 filtered")
+        assert entries("$home/work/forks-no/Team")? == ["Docs-Handbook", "api-client", "docs-guide", "secret-docs", "web-app"]
+
+        let private_out = invoke(home, ["org", "team", "--dir", "private", "--visibility", "private"], "", 0)?
+        assert private_out.contains("Team · 1 of 6 repositories")
+        assert private_out.contains("1 cloned")
+        assert private_out.contains("5 filtered")
+        assert entries("$home/work/private/Team")? == ["secret-docs"]
+
+        let none_out = invoke(home, ["org", "team", "--dir", "none", "--include", "zzz-*"], "", 0)?
+        assert none_out.contains("Team · 0 of 6 repositories")
+        assert none_out.contains("6 filtered")
+        assert !std.sys.Fs.exists("$home/work/none/Team")?
+    }
+}
+
+test "per-target filter config, CLI override, and clearing configured exclude lists" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed_typed(home, ["docs", "legacy", "api-client", "fork-docs", "secret-docs"], ["fork-docs"], ["secret-docs"])?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$config_dir/config.toml", "include_archived = false\ninclude_forks = true\nvisibility = 'all'\nexclude = ['docs']\n\n[org.team]\ninclude_archived = true\ninclude_forks = false\nvisibility = 'public'\ninclude = ['docs', 'legacy', 'fork-*', 'secret-*', 'api-*']\nexclude = ['api-*', 'secret-*']\n")?
+        let org_out = invoke(home, ["org", "team", "--dir", "org-dir"], "", 0)?
+        assert org_out.contains("Team · 2 of 5 repositories")
+        assert org_out.contains("2 cloned")
+        assert org_out.contains("3 filtered")
+        assert entries("$home/work/org-dir/Team")? == ["docs", "legacy"]
+
+        let cli_out = invoke(home, ["org", "team", "--dir", "org-cli", "--no-include-archived"], "", 0)?
+        assert cli_out.contains("Team · 1 of 5 repositories")
+        assert cli_out.contains("4 filtered")
+        assert entries("$home/work/org-cli/Team")? == ["docs"]
+
+        let clear_out = invoke(home, ["org", "team", "--dir", "org-clear", "--exclude", ""], "", 0)?
+        assert clear_out.contains("Team · 3 of 5 repositories")
+        assert clear_out.contains("2 filtered")
+        assert entries("$home/work/org-clear/Team")? == ["api-client", "docs", "legacy"]
+
+        let (env_out, env_err) = invoke_both(home, ["org", "team", "--dir", "env-clear"], ["MUSTER_EXCLUDE="], 0)?
+        assert env_err.is_empty()
+        assert env_out.contains("Team · 3 of 5 repositories")
+        assert entries("$home/work/env-clear/Team")? == ["api-client", "docs", "legacy"]
+
+        // `user team` is another user, so discovery allows public rows only.
+        setup_rows(home, ["docs", "legacy", "api-client", "fork-docs"], ["fork-docs"], [])?
+        std.sys.write_text("$config_dir/config.toml", "[user.team]\ninclude_archived = true\ninclude_forks = false\nvisibility = 'public'\ninclude = ['docs', 'legacy', 'fork-*']\nexclude = ['fork-*']\n")?
+        let user_out = invoke(home, ["user", "team", "--dir", "user-dir"], "", 0)?
+        assert user_out.contains("Team · 2 of 4 repositories")
+        assert user_out.contains("2 filtered")
+        assert entries("$home/work/user-dir/Team")? == ["docs", "legacy"]
     }
 }
 

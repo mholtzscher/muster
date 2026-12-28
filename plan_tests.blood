@@ -19,7 +19,7 @@ test "inspection stops clone-only work at a verified clone" {
 
 test "checkout checks head and upstream before considering edits" {
     let id = muster.identity.RepoId.new("org", "repo")?
-    let repo = muster.Repository { id, default_branch: .None, archived: false }
+    let repo = muster.Repository { id, default_branch: .None, archived: false, fork: false, visibility: .Public }
     let checkout = muster.Checkout { head: .Unborn, changes: .Modified }
     assert muster.decide_checkout(repo, checkout) is .Skip(.UnbornBranch)
     checkout.head = .Detached

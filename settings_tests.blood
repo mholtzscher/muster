@@ -9,16 +9,16 @@ test "settings merge per key and explicit defaults win" {
             "dir = 'file'\nworkers = 7\nverbose = true\ninclude_archived = false")?
         let file = parse(argv(["org", "a"]))?
         assert file.directory == "file" && file.workers == 7
-        assert file.verbose && !file.include_archived && file.mode is .Sync
+        assert file.verbose && !file.filter.include_archived && file.mode is .Sync
         std.sys.Env.Test.set("MUSTER_DIR", "env")
         std.sys.Env.Test.set("MUSTER_VERBOSE", "false")
         std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
         let env = parse(argv(["user", "a"]))?
         assert env.directory == "env" && env.workers == 7
-        assert !env.verbose && env.include_archived
+        assert !env.verbose && env.filter.include_archived
         std.sys.Env.Test.set("MUSTER_WORKERS", "9")
         let mixed = parse(argv(["org", "a", "--verbose", "--no-include-archived"]))?
-        assert mixed.workers == 9 && mixed.verbose && !mixed.include_archived
+        assert mixed.workers == 9 && mixed.verbose && !mixed.filter.include_archived
         std.sys.Env.Test.set("MUSTER_VERBOSE", "true")
         std.sys.Env.Test.set("MUSTER_WORKERS", "bad")
         let flags = parse(argv(["user", "a", "--workers", "8", "--dir", ".", "--no-verbose"]))?
@@ -107,11 +107,11 @@ test "only winning TOML values must have the declared types" {
         std.sys.write_text(path, "dir = []\nworkers = {}\nverbose = 'true'\ninclude_archived = 1")?
         let defaults = parse(argv(["user", "a", "--dir", ".", "--workers", "8",
             "--no-verbose", "--no-include-archived"]))?
-        assert defaults.directory == "." && defaults.workers == 8 && !defaults.verbose && !defaults.include_archived
+        assert defaults.directory == "." && defaults.workers == 8 && !defaults.verbose && !defaults.filter.include_archived
         std.sys.Env.Test.set("MUSTER_DIR", "env")
         std.sys.Env.Test.set("MUSTER_WORKERS", "3")
         let opts = parse(argv(["org", "a", "--no-verbose", "--include-archived"]))?
-        assert opts.directory == "env" && opts.workers == 3 && !opts.verbose && opts.include_archived
+        assert opts.directory == "env" && opts.workers == 3 && !opts.verbose && opts.filter.include_archived
     }
 }
 
@@ -196,13 +196,15 @@ test "no-hooks bypasses env, config hooks and invalid hook TOML values" {
         assert parse_error(["org", "acme"])? == "org.acme must be a table in config.toml"
         std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
         std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
-        let skipped = parse(argv(["org", "acme", "--no-hooks"]))?
+        let skipped = parse(argv(["org", "acme", "--no-hooks", "--include-archived",
+            "--include-forks", "--visibility", "all", "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert skipped.hooks.post_clone is .None && skipped.hooks.post_update is .None
         std.sys.Env.Test.unset("MUSTER_POST_CLONE")
         std.sys.Env.Test.unset("MUSTER_POST_UPDATE")
         std.sys.write_text(path, "org = 'bad'\npost_clone = 42")?
         assert parse_error(["org", "acme"])? == "org must be a table in config.toml"
-        let skipped_section = parse(argv(["org", "acme", "--no-hooks"]))?
+        let skipped_section = parse(argv(["org", "acme", "--no-hooks", "--include-archived",
+            "--include-forks", "--visibility", "all", "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert skipped_section.hooks.post_clone is .None && skipped_section.hooks.post_update is .None
         std.sys.write_text(path, "post_clone = 42\npost_update = []")?
         assert parse_error(["user", "acme"])? == "post_clone must be a string in config.toml"
@@ -210,7 +212,9 @@ test "no-hooks bypasses env, config hooks and invalid hook TOML values" {
         assert skipped_top.hooks.post_clone is .None && skipped_top.hooks.post_update is .None
         std.sys.write_text(path, "[org.Acme]\npost_clone = 'a'\n[org.acme]\npost_clone = 'b'")?
         assert parse_error(["org", "acme"])? == "duplicate org.acme table in config.toml"
-        let skipped_duplicate = parse(argv(["org", "acme", "--no-hooks"]))?
+        assert parse_error(["org", "acme", "--no-hooks"])? == "duplicate org.acme table in config.toml"
+        let skipped_duplicate = parse(argv(["org", "acme", "--no-hooks", "--include-archived",
+            "--include-forks", "--visibility", "all", "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert skipped_duplicate.hooks.post_clone is .None && skipped_duplicate.hooks.post_update is .None
     }
 }
@@ -240,7 +244,11 @@ test "duplicate case-equivalent target tables fail" {
         assert parse_error(["org", "ACME"])? == "duplicate org.ACME table in config.toml"
         let user = parse(argv(["user", "acme"]))?
         assert user.hooks.post_clone is .None && user.hooks.post_update is .None
-        let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"]))?
+        assert parse_error(["org", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"])? ==
+            "duplicate org.acme table in config.toml"
+        let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update",
+            "--include-archived", "--include-forks", "--visibility", "all",
+            "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert cli.hooks.post_clone == .Some("cli-clone")
         assert cli.hooks.post_update == .Some("cli-update")
         assert parse_error(["org", "acme", "--post-clone", "cli-clone"])? == "duplicate org.acme table in config.toml"
@@ -318,5 +326,219 @@ test "non-UTF-8 hook env values fail instead of falling through to config" {
         let cli = parse(argv(["user", "acme", "--post-update", "cli-update"]))?
         assert cli.hooks.post_update == .Some("cli-update")
         assert cli.hooks.post_clone == .Some("top-clone")
+    }
+}
+
+test "filter precedence runs CLI, env, target table, then top level" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "include_archived = true\ninclude_forks = false\nvisibility = 'public'\ninclude = ['top-*']\nexclude = ['top-secret']\n[org.acme]\ninclude_archived = false\ninclude_forks = true\nvisibility = 'private'\ninclude = ['org-*']\nexclude = ['org-secret']\n[user.acme]\nvisibility = 'internal'\ninclude_forks = true\ninclude = ['user-*']")?
+        let target = parse(argv(["org", "acme"]))?
+        assert !target.filter.include_archived && target.filter.include_forks
+        assert target.filter.visibility is .Private
+        assert target.filter.include.len() == 1 && pattern_text(target.filter.include[0]) == "org-*"
+        assert target.filter.exclude.len() == 1 && pattern_text(target.filter.exclude[0]) == "org-secret"
+        let user = parse(argv(["user", "acme"]))?
+        assert user.filter.include_archived && user.filter.include_forks
+        assert user.filter.visibility is .Internal
+        assert user.filter.include.len() == 1 && pattern_text(user.filter.include[0]) == "user-*"
+        assert user.filter.exclude.len() == 1 && pattern_text(user.filter.exclude[0]) == "top-secret"
+        let top = parse(argv(["org", "other"]))?
+        assert top.filter.include_archived && !top.filter.include_forks
+        assert top.filter.visibility is .Public
+        assert top.filter.include.len() == 1 && pattern_text(top.filter.include[0]) == "top-*"
+        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
+        std.sys.Env.Test.set("MUSTER_VISIBILITY", "internal")
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-a,env-b")
+        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
+        let env = parse(argv(["org", "acme"]))?
+        assert env.filter.include_archived && !env.filter.include_forks
+        assert env.filter.visibility is .Internal
+        assert env.filter.include.len() == 2 && pattern_text(env.filter.include[1]) == "env-b"
+        assert env.filter.exclude.len() == 1 && pattern_text(env.filter.exclude[0]) == "env-secret"
+        let cli = parse(argv(["org", "acme", "--no-include-archived", "--include-forks",
+            "--visibility", "public", "--include", "cli-*", "--exclude", "cli-secret"]))?
+        assert !cli.filter.include_archived && cli.filter.include_forks
+        assert cli.filter.visibility is .Public
+        assert cli.filter.include.len() == 1 && pattern_text(cli.filter.include[0]) == "cli-*"
+        assert cli.filter.exclude.len() == 1 && pattern_text(cli.filter.exclude[0]) == "cli-secret"
+    }
+}
+
+test "empty env, CLI and target-table filter lists clear lower levels" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        std.sys.write_text("/home/test/.config/muster/config.toml",
+            "include = ['top-*']\nexclude = ['top-secret']\n[org.acme]\ninclude = []\nexclude = []")?
+        let target = parse(argv(["org", "acme"]))?
+        assert target.filter.include.is_empty() && target.filter.exclude.is_empty()
+        let top = parse(argv(["user", "acme"]))?
+        assert top.filter.include.len() == 1 && top.filter.exclude.len() == 1
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "")
+        std.sys.Env.Test.set("MUSTER_EXCLUDE", "")
+        let env_empty = parse(argv(["user", "acme"]))?
+        assert env_empty.filter.include.is_empty() && env_empty.filter.exclude.is_empty()
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-*")
+        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
+        let cli_include = parse(argv(["user", "acme", "--include", ""]))?
+        assert cli_include.filter.include.is_empty()
+        assert cli_include.filter.exclude.len() == 1 && pattern_text(cli_include.filter.exclude[0]) == "env-secret"
+        let cli_exclude = parse(argv(["user", "acme", "--exclude", ""]))?
+        assert cli_exclude.filter.exclude.is_empty()
+        assert cli_exclude.filter.include.len() == 1 && pattern_text(cli_exclude.filter.include[0]) == "env-*"
+    }
+}
+
+test "filter CLI and env winners skip invalid TOML and invalid env values" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path,
+            "include_archived = 1\ninclude_forks = 'yes'\nvisibility = 42\ninclude = 'x'\nexclude = [1]\n[org.acme]\ninclude_archived = 'x'\nvisibility = true\ninclude = [2]")?
+        let cli = parse(argv(["org", "acme", "--include-archived", "--no-include-forks",
+            "--visibility", "public", "--include", "cli-*", "--exclude", "cli-secret"]))?
+        assert cli.filter.include_archived && !cli.filter.include_forks
+        assert cli.filter.visibility is .Public
+        assert cli.filter.include.len() == 1 && pattern_text(cli.filter.include[0]) == "cli-*"
+        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
+        std.sys.Env.Test.set("MUSTER_VISIBILITY", "internal")
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-*")
+        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
+        let env = parse(argv(["org", "acme"]))?
+        assert env.filter.include_archived && !env.filter.include_forks
+        assert env.filter.visibility is .Internal
+        assert env.filter.include.len() == 1 && env.filter.exclude.len() == 1
+        std.sys.Env.Test.unset("MUSTER_INCLUDE_ARCHIVED")
+        std.sys.Env.Test.unset("MUSTER_INCLUDE_FORKS")
+        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
+        std.sys.Env.Test.unset("MUSTER_INCLUDE")
+        std.sys.Env.Test.unset("MUSTER_EXCLUDE")
+        assert parse_error(["org", "acme", "--post-clone", "x", "--post-update", "y",
+            "--include-archived"])? == "include_forks must be a boolean in config.toml"
+        std.sys.write_text(path, "visibility = 'public'")?
+        std.sys.Env.Test.set_bytes("MUSTER_VISIBILITY", [255])?
+        let cli_visibility = parse(argv(["user", "a", "--visibility", "private"]))?
+        assert cli_visibility.filter.visibility is .Private
+        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
+        std.sys.Env.Test.set_bytes("MUSTER_INCLUDE", [255])?
+        let cli_include = parse(argv(["user", "a", "--include", "cli-*"]))?
+        assert cli_include.filter.include.len() == 1
+        std.sys.Env.Test.unset("MUSTER_INCLUDE")
+        std.sys.Env.Test.set_bytes("MUSTER_INCLUDE_ARCHIVED", [255])?
+        let cli_archived = parse(argv(["user", "a", "--include-archived"]))?
+        assert cli_archived.filter.include_archived
+        std.sys.Env.Test.unset("MUSTER_INCLUDE_ARCHIVED")
+    }
+}
+
+test "invalid winning filter env values fail precisely" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "bad")
+        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE_ARCHIVED must be a boolean"
+        std.sys.Env.Test.unset("MUSTER_INCLUDE_ARCHIVED")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "bad")
+        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE_FORKS must be a boolean"
+        std.sys.Env.Test.unset("MUSTER_INCLUDE_FORKS")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "")
+        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE_FORKS must be a boolean"
+        std.sys.Env.Test.unset("MUSTER_INCLUDE_FORKS")
+        std.sys.Env.Test.set("MUSTER_VISIBILITY", "hidden")
+        assert parse_error(["user", "a"])? ==
+            "MUSTER_VISIBILITY must be all, public, private, or internal"
+        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "a,,b")
+        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE contains an invalid pattern"
+        std.sys.Env.Test.set("MUSTER_INCLUDE", ",a")
+        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE contains an invalid pattern"
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "a\nb")
+        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE contains an invalid pattern"
+        std.sys.Env.Test.unset("MUSTER_INCLUDE")
+        std.sys.Env.Test.set("MUSTER_EXCLUDE", "a,,b")
+        assert parse_error(["user", "a"])? == "MUSTER_EXCLUDE contains an invalid pattern"
+        std.sys.Env.Test.unset("MUSTER_EXCLUDE")
+        for key in ["MUSTER_INCLUDE_ARCHIVED", "MUSTER_INCLUDE_FORKS", "MUSTER_VISIBILITY",
+            "MUSTER_INCLUDE", "MUSTER_EXCLUDE"] {
+            std.sys.Env.Test.set_bytes(key, [255])?
+            assert parse_error(["user", "a"])? == "$key must be valid UTF-8"
+            std.sys.Env.Test.unset(key)
+        }
+    }
+}
+
+test "invalid winning filter TOML values fail with target labels" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "include_forks = 'true'")?
+        assert parse_error(["user", "a"])? == "include_forks must be a boolean in config.toml"
+        std.sys.write_text(path, "visibility = 42")?
+        assert parse_error(["user", "a"])? == "visibility must be a string in config.toml"
+        std.sys.write_text(path, "visibility = 'hidden'")?
+        assert parse_error(["user", "a"])? ==
+            "visibility in config.toml must be all, public, private, or internal"
+        std.sys.write_text(path, "include = 'x'")?
+        assert parse_error(["user", "a"])? == "include must be a list of strings in config.toml"
+        std.sys.write_text(path, "exclude = [1]")?
+        assert parse_error(["user", "a"])? == "exclude must be a list of strings in config.toml"
+        std.sys.write_text(path, "include = ['']")?
+        assert parse_error(["user", "a"])? == "include in config.toml contains an invalid pattern"
+        std.sys.write_text(path, "exclude = ['ok', '']")?
+        assert parse_error(["user", "a"])? == "exclude in config.toml contains an invalid pattern"
+        std.sys.write_text(path, "[org.acme]\ninclude_archived = 'x'")?
+        assert parse_error(["org", "acme"])? ==
+            "org.acme.include_archived must be a boolean in config.toml"
+        std.sys.write_text(path, "[org.acme]\ninclude_forks = 1")?
+        assert parse_error(["org", "acme"])? ==
+            "org.acme.include_forks must be a boolean in config.toml"
+        std.sys.write_text(path, "[org.acme]\nvisibility = true")?
+        assert parse_error(["org", "acme"])? ==
+            "org.acme.visibility must be a string in config.toml"
+        std.sys.write_text(path, "[org.acme]\nvisibility = 'hidden'")?
+        assert parse_error(["org", "acme"])? ==
+            "org.acme.visibility in config.toml must be all, public, private, or internal"
+        std.sys.write_text(path, "[org.acme]\ninclude = [1]")?
+        assert parse_error(["org", "acme"])? ==
+            "org.acme.include must be a list of strings in config.toml"
+        std.sys.write_text(path, "[org.acme]\ninclude = ['']")?
+        assert parse_error(["org", "acme"])? == "org.acme.include in config.toml contains an invalid pattern"
+    }
+}
+
+test "filter target tables ignore ASCII case, isolate org and user, and share structural errors" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path,
+            "visibility = 'internal'\ninclude = ['top-*']\n[org.ACME]\nvisibility = 'private'\n[user.acme]\nvisibility = 'public'")?
+        let org = parse(argv(["org", "acme"]))?
+        assert org.filter.visibility is .Private
+        assert org.filter.include.len() == 1 && pattern_text(org.filter.include[0]) == "top-*"
+        assert parse(argv(["org", "AcMe"]))?.filter.visibility is .Private
+        assert parse(argv(["user", "ACME"]))?.filter.visibility is .Public
+        assert parse(argv(["org", "other"]))?.filter.visibility is .Internal
+        assert parse(argv(["user", "other"]))?.filter.visibility is .Internal
+        std.sys.write_text(path, "[org]\nacme = 'bad'")?
+        assert parse_error(["org", "acme", "--post-clone", "x", "--post-update", "y"])? ==
+            "org.acme must be a table in config.toml"
+        std.sys.write_text(path, "org = 'bad'")?
+        assert parse_error(["org", "acme", "--post-clone", "x", "--post-update", "y"])? ==
+            "org must be a table in config.toml"
+        std.sys.write_text(path, "[org.Acme]\ninclude = ['a']\n[org.acme]\ninclude = ['b']")?
+        assert parse_error(["org", "acme", "--post-clone", "x", "--post-update", "y"])? ==
+            "duplicate org.acme table in config.toml"
+        let skipped = parse(argv(["org", "acme", "--post-clone", "x", "--post-update", "y",
+            "--include-archived", "--include-forks", "--visibility", "all",
+            "--include", "cli-*", "--exclude", "cli-secret"]))?
+        assert skipped.filter.visibility is .All && skipped.filter.include.len() == 1
+        let user = parse(argv(["user", "acme", "--post-clone", "x", "--post-update", "y"]))?
+        assert user.filter.include.is_empty()
     }
 }

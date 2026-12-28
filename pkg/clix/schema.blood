@@ -7,6 +7,7 @@ priv fn record(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta
     let add_positional = std.meta.declared_use(s, "clix.add_positional")?
     let add_value = std.meta.declared_use(s, "clix.add_value")?
     let add_switch = std.meta.declared_use(s, "clix.add_switch")?
+    let switch_kind = std.meta.declared_use(s, "clix.SwitchKind")?
     let present = std.meta.declared_use(s, "clix.present")?
     let positional = std.meta.declared_use(s, "clix.positional")?
     let inits: Vec<std.meta.FieldInit> = []
@@ -27,18 +28,35 @@ priv fn record(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta
         let positive = std.meta.attr_bool(f.attrs, "positive")?
         let cli_only = std.meta.attr_bool(f.attrs, "cli_only")?
         let option_str = is_option_str(s, ty)
+        let option_bool = is_option_bool(s, ty)
+        let vec_str = is_vec_str(s, ty)
         let value: std.meta.Expr = if cli_only && option_str {
             let add_cli_value = std.meta.declared_use(s, "clix.add_cli_value")?
             let optional_str = std.meta.declared_use(s, "clix.optional_str")?
             stmts.push(quote { $add_cli_value(mut $spec, $cmd, $path, $help, $label) })
             quote { $optional_str($m, $cmd, $path)? }
+        } else if cli_only && option_bool {
+            let optional_bool = std.meta.declared_use(s, "clix.optional_bool")?
+            let toggle = std.meta.enum_unit(mut b, switch_kind, "PairedCliOnly")
+            stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, $negative, $toggle, $other) })
+            quote { $optional_bool($m, $cmd, $path) }
+        } else if cli_only && vec_str {
+            let add_cli_values = std.meta.declared_use(s, "clix.add_cli_values")?
+            let cli_values = std.meta.declared_use(s, "clix.cli_values")?
+            stmts.push(quote { $add_cli_values(mut $spec, $cmd, $path, $help, $label) })
+            quote { $cli_values($m, $cmd, $path) }
         } else if cli_only && s.types[ty.id] is .Bool {
-            stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, "", false, $other) })
+            let single = std.meta.enum_unit(mut b, switch_kind, "SingleCliOnly")
+            stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, "", $single, $other) })
             quote { $present($m, $cmd, $path) }
         } else if cli_only {
-            fail std.meta.Refused { field: name.clone(), reason: "CLI-only options must be bool or Option<str>" }
+            fail std.meta.Refused { field: name.clone(), reason: "CLI-only options must be bool, Option<str>, Option<bool> or Vec<str>" }
         } else if option_str {
             fail std.meta.Refused { field: name.clone(), reason: "Option<str> options must be cli_only" }
+        } else if option_bool {
+            fail std.meta.Refused { field: name.clone(), reason: "Option<bool> options must be cli_only" }
+        } else if vec_str {
+            fail std.meta.Refused { field: name.clone(), reason: "Vec<str> options must be cli_only" }
         } else if s.types[ty.id] is .Named {
             stmts.push(quote { $options.spec::<$ty>(mut $spec, $cmd, $path) })
             quote { $options.decode::<$ty>($m, $cmd, $path, mut $src)? }
@@ -49,7 +67,8 @@ priv fn record(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta
             let (fallback, text, reader) = literal(mut b, s, f)?
             if !(s.types[ty.id] is .Bool) || text != "false" { help.push(" [default: $text]") }
             if s.types[ty.id] is .Bool {
-                stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, $negative, true, $other) })
+                let paired_kind = std.meta.enum_unit(mut b, switch_kind, "PairedConfig")
+                stmts.push(quote { $add_switch(mut $spec, $cmd, $path, $help, $negative, $paired_kind, $other) })
             } else {
                 let numeric = s.types[ty.id] is .Scalar { kind: .U64 }
                 stmts.push(quote { $add_value(mut $spec, $cmd, $path, $help, $label, $numeric) })
@@ -89,4 +108,22 @@ priv fn is_option_str(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
     let info = std.meta.def_info(s, def)
     info.path == "std.Option" || info.path.starts_with("std.Option<") ||
         info.generic_path == "std.Option" || info.generic_path.starts_with("std.Option<")
+}
+
+priv fn is_option_bool(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    let .Named { def, args } = s.types[ty.id] else { return false }
+    if args.len() != 1 || !(s.types[args[0].id] is .Bool) { return false }
+    let info = std.meta.def_info(s, def)
+    info.path == "std.Option" || info.path.starts_with("std.Option<") ||
+        info.generic_path == "std.Option" || info.generic_path.starts_with("std.Option<")
+}
+
+priv fn is_vec_str(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    let .Named { def, args } = s.types[ty.id] else { return false }
+    if args.len() != 1 || !(s.types[args[0].id] is .Str) { return false }
+    let info = std.meta.def_info(s, def)
+    info.path == "std.Vec" || info.path.starts_with("std.Vec<") ||
+        info.generic_path == "std.Vec" || info.generic_path.starts_with("std.Vec<") ||
+        info.path == "Vec" || info.path.starts_with("Vec<") ||
+        info.generic_path == "Vec" || info.generic_path.starts_with("Vec<")
 }
