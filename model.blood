@@ -18,6 +18,7 @@ pub struct Options {
     pub include_archived: bool,
     pub workers: WorkerCount,
     pub verbose: bool,
+    pub hooks: Hooks,
 }
 
 pub struct Repository {
@@ -194,6 +195,27 @@ pub enum ProcessFailure {
     InvalidOutput,
 }
 
+pub struct Hooks {
+    pub post_clone: Option<str>,
+    pub post_update: Option<str>,
+}
+
+pub fn Hooks.none() -> Hooks {
+    Hooks { post_clone: .None, post_update: .None }
+}
+
+pub struct HookFailure {
+    pub failure: ProcessFailure,
+    pub last_line: str,
+    pub stderr_tail: str,
+}
+
+pub enum HookStatus {
+    NotRun,
+    Ok,
+    Failed(HookFailure),
+}
+
 pub struct Diagnostic {
     pub tool: Tool,
     pub failure: ProcessFailure,
@@ -225,12 +247,28 @@ pub enum JobResult {
 }
 
 pub enum Outcome {
-    Cloned,
-    FastForwarded(CommitCount),
-    Reset,
+    Cloned(HookStatus),
+    FastForwarded { commits: CommitCount, hook: HookStatus },
+    Reset(HookStatus),
     Skipped(SkipReason),
     Blocked(BlockReason),
     Failed(RepoError),
+}
+
+pub fn Outcome.hook_failed(outcome: Outcome) -> bool {
+    match outcome {
+        .Cloned(.Failed(_)) => true,
+        .FastForwarded { hook: .Failed(_), .. } => true,
+        .Reset(.Failed(_)) => true,
+        _ => false,
+    }
+}
+
+pub fn Outcome.is_error(outcome: Outcome) -> bool {
+    match outcome {
+        .Blocked(_) | .Failed(_) => true,
+        _ => outcome.hook_failed(),
+    }
 }
 
 pub struct RepoResult {

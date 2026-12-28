@@ -11,7 +11,7 @@ priv fn archived_inventory() -> Discovery fails { muster.identity.IdentityError 
 
 priv fn archived_options(workers: WorkerCount) -> Options {
     Options { target: .Org("owner"), directory: ".", mode: .Sync,
-        include_archived: false, workers, verbose: true }
+        include_archived: false, workers, verbose: true, hooks: Hooks.none() }
 }
 
 test "sliding window collects each excluded archive once" {

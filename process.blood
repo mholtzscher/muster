@@ -1,19 +1,24 @@
 namespace muster
 
-// Process alone cannot read Env. Use env's argv interface to inherit selectively.
-pub fn child_args(tool: Tool, args: Vec<str>) -> Vec<str> {
-    // Keep user authentication, PATH and isolated global/system Git configuration.
-    let omit: Vec<str> = [
+// Git variables that redirect repositories, object stores or configuration.
+// Shared by process.blood and hook.blood so the scrub lists cannot diverge.
+pub fn git_env_omit() -> Vec<str> {
+    [
         "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_PREFIX", "GIT_NAMESPACE",
-        "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE",
+        "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE", "GIT_SUPER_PREFIX",
         "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
         "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
         "GH_PROMPT_DISABLED", "GCM_INTERACTIVE",
     ]
+}
+
+// Process alone cannot read Env. Use env's argv interface to inherit selectively.
+pub fn child_args(tool: Tool, args: Vec<str>) -> Vec<str> {
+    // Keep user authentication, PATH and isolated global/system Git configuration.
     let env: Vec<str> = []
-    for key in omit {
+    for key in git_env_omit() {
         env.push("-u")
         env.push(key.clone())
     }

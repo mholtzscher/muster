@@ -13,9 +13,9 @@ test "empty, current and mixed summaries account for hidden skips" {
     report.results.push(sample_result(.Skipped(.Archived))?)
     report.results.push(sample_result(.Skipped(.AlreadyCloned))?)
     report.results.push(sample_result(.Skipped(.UnbornBranch))?)
-    report.results.push(sample_result(.Cloned)?)
-    report.results.push(sample_result(.FastForwarded(12))?)
-    report.results.push(sample_result(.Reset)?)
+    report.results.push(sample_result(.Cloned(.NotRun))?)
+    report.results.push(sample_result(.FastForwarded { commits: 12, hook: .NotRun })?)
+    report.results.push(sample_result(.Reset(.NotRun))?)
     assert exit_status(report) == 0
     report.results.push(sample_result(.Blocked(.StalePlan))?)
     assert exit_status(report) == 1
@@ -28,10 +28,10 @@ test "only verbose reports skips and only labels get color" {
     assert render_result(current, false, true) is .None
     assert (render_result(current, true, true) ?? "") == "  \x1b[2mcurrent\x1b[0m   docs"
     assert (render_result(sample_result(.Skipped(.Archived))?, true, false) ?? "") == "  skipped   docs  archived"
-    assert (render_result(sample_result(.FastForwarded(1))?, false, false) ?? "") == "  updated   docs  1 commit"
-    assert (render_result(sample_result(.FastForwarded(2))?, false, true) ?? "") == "  \x1b[36mupdated\x1b[0m   docs  2 commits"
-    assert (render_result(sample_result(.Cloned)?, false, true) ?? "") == "  \x1b[32mcloned\x1b[0m    docs"
-    assert (render_result(sample_result(.Reset)?, false, true) ?? "") == "  \x1b[35mreset\x1b[0m     docs"
+    assert (render_result(sample_result(.FastForwarded { commits: 1, hook: .NotRun })?, false, false) ?? "") == "  updated   docs  1 commit"
+    assert (render_result(sample_result(.FastForwarded { commits: 2, hook: .Ok })?, false, true) ?? "") == "  \x1b[36mupdated\x1b[0m   docs  2 commits"
+    assert (render_result(sample_result(.Cloned(.Ok))?, false, true) ?? "") == "  \x1b[32mcloned\x1b[0m    docs"
+    assert (render_result(sample_result(.Reset(.Ok))?, false, true) ?? "") == "  \x1b[35mreset\x1b[0m     docs"
     let branch = sample_result(.Blocked(.NonDefaultBranch { current: "topic", expected: "main" }))?
     assert (render_result(branch, false, true) ?? "") == "  \x1b[33mblocked\x1b[0m   docs  on topic, expected main"
 }
@@ -126,4 +126,66 @@ test "config probe failures identify only the setting to inspect" {
     let ignore = sample_result(.Blocked(.IndeterminateSafety(.ConfigFailed(.IgnoreCase))))?
     assert (render_result(sparse, false, false) ?? "") == "  blocked   docs  git config failed; check the value with git config --get core.sparseCheckout"
     assert (render_result(ignore, false, false) ?? "") == "  blocked   docs  git config failed; check the value with git config --get core.ignoreCase"
+}
+
+priv fn sample_hook_failure(failure: ProcessFailure, last_line: str, stderr_tail: str) -> HookFailure {
+    HookFailure { failure, last_line: last_line.clone(), stderr_tail: stderr_tail.clone() }
+}
+
+test "hook Ok and NotRun leave mutating output unchanged" {
+    assert (render_result(sample_result(.Cloned(.NotRun))?, false, false) ?? "") == "  cloned    docs"
+    assert (render_result(sample_result(.Cloned(.Ok))?, false, false) ?? "") == "  cloned    docs"
+    assert (render_result(sample_result(.FastForwarded { commits: 3, hook: .NotRun })?, false, false) ?? "") == "  updated   docs  3 commits"
+    assert (render_result(sample_result(.FastForwarded { commits: 3, hook: .Ok })?, true, false) ?? "") == "  updated   docs  3 commits"
+    assert (render_result(sample_result(.Reset(.NotRun))?, false, false) ?? "") == "  reset     docs"
+    assert (render_result(sample_result(.Reset(.Ok))?, false, true) ?? "") == "  \x1b[35mreset\x1b[0m     docs"
+    assert exit_status(Report { results: [sample_result(.Cloned(.Ok))?, sample_result(.Reset(.NotRun))?], elapsed_ns: 0 }) == 0
+    assert exit_status(Report { results: [sample_result(.FastForwarded { commits: 1, hook: .Ok })?], elapsed_ns: 0 }) == 0
+}
+
+test "hook failures preserve the git outcome in result lines" {
+    let cloned_failure = sample_hook_failure(.Terminated(.Code { code: 3 }), "boom", "first\nboom")
+    let cloned = sample_result(.Cloned(.Failed(cloned_failure.clone())))?
+    assert (render_result(cloned, false, false) ?? "") == "  cloned    docs  post-clone failed (exit code 3): boom"
+    assert (render_result(cloned, true, false) ?? "") == "  cloned    docs  post-clone failed (exit code 3): boom\n    first\n    boom"
+    assert exit_status(Report { results: [cloned], elapsed_ns: 0 }) == 1
+    let updated_failure = sample_hook_failure(.Timeout, "", "")
+    let updated = sample_result(.FastForwarded { commits: 2, hook: .Failed(updated_failure) })?
+    assert (render_result(updated, false, false) ?? "") == "  updated   docs  2 commits; post-update failed (timed out after 60s)"
+    assert (render_result(updated, true, false) ?? "") == "  updated   docs  2 commits; post-update failed (timed out after 60s)"
+    assert exit_status(Report { results: [updated], elapsed_ns: 0 }) == 1
+    let reset_failure = sample_hook_failure(.Terminated(.Signal { number: 9 }), "", "reset tail")
+    let reset = sample_result(.Reset(.Failed(reset_failure.clone())))?
+    assert (render_result(reset, false, false) ?? "") == "  reset     docs  post-update failed (signal 9)"
+    assert (render_result(reset, true, false) ?? "") == "  reset     docs  post-update failed (signal 9)\n    reset tail"
+    assert exit_status(Report { results: [reset], elapsed_ns: 0 }) == 1
+    assert hook_failure_text("post-clone", cloned_failure) == "post-clone failed (exit code 3): boom"
+    assert hook_failure_text("post-update", reset_failure) == "post-update failed (signal 9)"
+}
+
+test "hook failure reasons cover spawn truncation invalid output and unknown termination" {
+    assert hook_failure_text("post-clone", sample_hook_failure(.Spawn, "", "")) == "post-clone failed (could not start)"
+    assert hook_failure_text("post-update", sample_hook_failure(.Timeout, "", "")) == "post-update failed (timed out after 60s)"
+    assert hook_failure_text("post-clone", sample_hook_failure(.Truncated, "cut", "")) == "post-clone failed (output truncated): cut"
+    assert hook_failure_text("post-update", sample_hook_failure(.InvalidOutput, "", "")) == "post-update failed (invalid output)"
+    assert hook_failure_text("post-clone", sample_hook_failure(.Terminated(.Unknown), "", "")) == "post-clone failed (unknown termination status)"
+}
+
+test "hook failures count alongside cloned updated and reset in the summary" {
+    let failure = sample_hook_failure(.Spawn, "", "")
+    let report = Report { results: [
+        sample_result(.Cloned(.Failed(sample_hook_failure(.Spawn, "", ""))))?,
+        sample_result(.Cloned(.Ok))?,
+        sample_result(.FastForwarded { commits: 4, hook: .Failed(failure.clone()) })?,
+        sample_result(.Reset(.Failed(failure.clone())))?,
+        sample_result(.Reset(.NotRun))?,
+    ], elapsed_ns: 0 }
+    assert render_summary(report) == "  2 cloned · 1 updated · 2 reset · 3 hook failed\n  Completed in 0.0s"
+    let clean = Report { results: [
+        sample_result(.Cloned(.Ok))?,
+        sample_result(.FastForwarded { commits: 1, hook: .NotRun })?,
+        sample_result(.Reset(.Ok))?,
+    ], elapsed_ns: 0 }
+    assert render_summary(clean) == "  1 cloned · 1 updated · 1 reset\n  Completed in 0.0s"
+    assert exit_status(clean) == 0
 }
