@@ -25,8 +25,8 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, pro
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let total = inventory.repositories.len()
     if total == 0 { return }
-    let max_jobs: u64 = options.jobs
-    let limit = std.num.min(total, max_jobs)
+    let max_workers: u64 = options.workers
+    let limit = std.num.min(total, max_workers)
     // Reserve both events even if a fork runs inline or output fails before a read.
     let channel = std.sync.Channel.new<WorkerEvent>(2 * limit)
     let active: Vec<ActiveRepo> = []

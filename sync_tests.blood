@@ -9,16 +9,16 @@ priv fn archived_inventory() -> Discovery fails { muster.identity.IdentityError 
     Discovery { repositories, protocol: .Https }
 }
 
-priv fn archived_options(jobs: JobCount) -> Options {
+priv fn archived_options(workers: WorkerCount) -> Options {
     Options { target: .Org("owner"), directory: ".", mode: .Sync,
-        include_archived: false, jobs, verbose: true }
+        include_archived: false, workers, verbose: true }
 }
 
 test "sliding window collects each excluded archive once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
             let inventory = archived_inventory()?
-            let limits: Vec<JobCount> = [1, 4, 8]
+            let limits: Vec<WorkerCount> = [1, 4, 8]
             for limit in limits {
                 let batch = Batch { results: [], resets: [] }
                 first_pass(mut batch, inventory, archived_options(limit), false, false)?
@@ -34,7 +34,7 @@ test "sliding window collects each excluded archive once" {
     }
 }
 
-test "coordinator stops and joins outstanding jobs after output failure" {
+test "coordinator stops and joins outstanding workers after output failure" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe } {
             let inventory = archived_inventory()?

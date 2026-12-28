@@ -18,9 +18,9 @@ pub fn sync(options: Options) -> Report
         login
     }
     let repos = if total == 1 { "repository" } else { "repositories" }
-    let count: u64 = options.jobs
-    let jobs = if count == 1 { "job" } else { "jobs" }
-    stdout("$owner · $total $repos · $count $jobs\n\n")?
+    let count: u64 = options.workers
+    let workers = if count == 1 { "worker" } else { "workers" }
+    stdout("$owner · $total $repos · $count $workers\n\n")?
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, inventory, options, progress, color)?

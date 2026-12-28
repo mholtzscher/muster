@@ -1,6 +1,6 @@
 namespace muster
 
-pub type JobCount = u64 where self > 0
+pub type WorkerCount = u64 where self > 0
 pub type CommitCount = u64 where self > 0
 
 pub enum Target { User(str), Org(str) }
@@ -16,7 +16,7 @@ pub struct Options {
     pub directory: str,
     pub mode: Mode,
     pub include_archived: bool,
-    pub jobs: JobCount,
+    pub workers: WorkerCount,
     pub verbose: bool,
 }
 

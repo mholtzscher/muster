@@ -124,7 +124,7 @@ test "help without tools" {
             if !sub.is_empty() {
                 let options = text.replace("<", "").replace(">", "")
                 assert options.contains("--dir path destination root. [default: .]")
-                assert options.contains("--jobs n maximum concurrent repository jobs. [default: 4]")
+                assert options.contains("--workers n maximum concurrent repository workers. [default: 8]")
                 assert text.contains("--verbose show current and skipped repositories.")
                 assert text.contains("--include-archived include archived repositories.")
                 assert text.contains("--no-verbose disable verbose output.")
@@ -148,25 +148,25 @@ test "config defaults yield to environment and explicit flags" {
         seed(home, ["docs", "legacy"])?
         let config = "$home/.config/muster"
         std.sys.Fs.make_dir_all(config)?
-        std.sys.write_text("$config/config.toml", "dir = 'file'\njobs = 2\nverbose = true\ninclude_archived = true\n")?
+        std.sys.write_text("$config/config.toml", "dir = 'file'\nworkers = 2\nverbose = true\ninclude_archived = true\n")?
         let args: Vec<str> = ["user", "team"]
         let first = invoke(home, args, "", 0)?
-        assert first.contains("2 jobs")
+        assert first.contains("2 workers")
         assert entries("$home/work/file/Team")? == ["docs", "legacy"]
         assert words(invoke(home, args, "", 0)?).contains("current docs")
         assert !words(invoke(home, args, "MUSTER_VERBOSE=false", 0)?).contains("current docs")
-        assert invoke(home, args, "MUSTER_JOBS=3", 0)?.contains("3 jobs")
+        assert invoke(home, args, "MUSTER_WORKERS=3", 0)?.contains("3 workers")
         let _ = invoke(home, args, "MUSTER_DIR=env", 0)?
         assert entries("$home/work/env/Team")? == ["docs", "legacy"]
         let skipped = invoke(home, args, "MUSTER_INCLUDE_ARCHIVED=false", 0)?
         assert words(skipped).contains("skipped legacy archived")
 
-        let flags: Vec<str> = ["org", "team", "--dir", "cli", "--jobs", "5", "--no-verbose", "--no-include-archived"]
+        let flags: Vec<str> = ["org", "team", "--dir", "cli", "--workers", "5", "--no-verbose", "--no-include-archived"]
         let out = invoke(home, flags, "MUSTER_DIR=env", 0)?
         assert entries("$home/work/cli/Team")? == ["docs"]
         assert out.contains("1 skipped (archived)")
         assert !out.contains("legacy")
-        assert invoke(home, flags, "MUSTER_JOBS=3", 0)?.contains("5 jobs")
+        assert invoke(home, flags, "MUSTER_WORKERS=3", 0)?.contains("5 workers")
     }
 }
 
@@ -177,7 +177,7 @@ test "malformed config blocks discovery but leaves help and version available" {
         let home = tmp.path()
         setup(home, ["docs"])?
         std.sys.Fs.make_dir_all("$home/.config/muster")?
-        std.sys.write_text("$home/.config/muster/config.toml", "jobs = [")?
+        std.sys.write_text("$home/.config/muster/config.toml", "workers = [")?
         let _ = invoke(home, ["org", "team"], "", 2)?
         assert std.text.lower(invoke(home, ["org", "--help"], "", 0)?).contains("usage:")
         assert !invoke(home, ["--version"], "", 0)?.trim().is_empty()
@@ -197,11 +197,11 @@ test "invalid arguments precede discovery" {
         let cases: Vec<Vec<str>> = [[], ["org"], ["user", ""], ["other", "team"], ["org", "../bad"],
             ["user", "a/b"], ["org", "a\nb"], ["org", ".."], ["org", "team", "--dir", ""],
             ["org", "team", "--clone-only", "--force-update"]]
-        for flag in ["--dir", "--jobs", "--yes", "--update", "--no-update", "--bogus"] {
+        for flag in ["--dir", "--workers", "--yes", "--update", "--no-update", "--bogus"] {
             cases.push(["org", "team", flag.clone()])
         }
         for n in ["0", "-1", "1.5", "18446744073709551616"] {
-            cases.push(["org", "team", "--jobs", n.clone()])
+            cases.push(["org", "team", "--workers", n.clone()])
         }
         // Pass a raw non-UTF-8 operand through POSIX argv.
         let _ = run(home, "/bin/sh", ["-c", r#"exec "$1" org team --dir "$(printf '\377')""#, "sh", binary()], "", 2)?
@@ -288,7 +288,7 @@ test "modes and reporting" {
         assert seconds(first)? >= 0.3
         let lines = [words(line) for line in first.lines()]
         assert lines.contains("cloned docs")
-        assert [line.clone() for line in lines if ordered(line, "Team", "2 repositories") && ordered(line, "2 repositories", "4 jobs")].len() > 0
+        assert [line.clone() for line in lines if ordered(line, "Team", "2 repositories") && ordered(line, "2 repositories", "8 workers")].len() > 0
         let _ = entries("$owner/docs/.git")?
         assert !std.sys.Fs.exists("$owner/legacy")?
         for verbose in [false, true] {
@@ -311,7 +311,7 @@ test "modes and reporting" {
     }
 }
 
-test "concurrent jobs respect the limit and stream results" {
+test "concurrent workers respect the limit and stream results" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close() ?? ()
@@ -323,10 +323,11 @@ test "concurrent jobs respect the limit and stream results" {
         for limit in [1u64, 4, 8] {
             std.sys.write_text("$home/events", "")?
             let args: Vec<str> = ["org", "team"]
-            if limit != 4 {
-                for flag in ["--jobs", "$limit", "--dir", "$limit"] { args.push(flag.clone()) }
+            if limit != 8 {
+                for flag in ["--workers", "$limit", "--dir", "$limit"] { args.push(flag.clone()) }
             }
             let out = invoke(home, args, "LIMIT=$limit", 0)?
+            if limit == 1 { assert out.contains("Team · 17 repositories · 1 worker\n") }
             let started: Vec<str> = []
             let active: Set<str> = Set.new()
             let peak = 0u64
@@ -353,7 +354,7 @@ test "concurrent jobs respect the limit and stream results" {
             if limit > 1 { assert results[0] != "r00" }
             results.sort()
             assert results == names
-            let dir = if limit == 4 { "$root/Team" } else { "$root/$limit/Team" }
+            let dir = if limit == 8 { "$root/Team" } else { "$root/$limit/Team" }
             assert entries(dir)? == names
         }
     }
@@ -457,7 +458,7 @@ test "terminal discovery clears the target before the header or error" {
         let label = "  discovering repositories · anomalyco"
         let out = terminal_output(home, "$command org anomalyco", "DELAY=6.25")?
         assert out.starts_with("\r$label\r")
-        assert ordered(out, "\r$label (", "\r\x1b[2Kanomalyco · 0 repositories · 4 jobs")
+        assert ordered(out, "\r$label (", "\r\x1b[2Kanomalyco · 0 repositories · 8 workers")
         assert out.contains("No repositories found")
 
         let err = terminal_output(home, "$command user anomalyco; test $$? -eq 2", "FAULT=exit")?
@@ -467,9 +468,9 @@ test "terminal discovery clears the target before the header or error" {
     }
 }
 
-priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
+priv fn terminal_frames(home: str, cols: u64, workers: u64, extra: str) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let command = "${tool("stty")} cols $cols && exec \"$$MUSTER_BIN\" org team --jobs $jobs"
+    let command = "${tool("stty")} cols $cols && exec \"$$MUSTER_BIN\" org team --workers $workers"
     let out = terminal_output(home, command, extra)?
     assert out.contains("Completed in")
     let frames: Vec<str> = []
@@ -479,7 +480,7 @@ priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
         let fields = std.text.split_whitespace(frame)
         if fields.len() == 2 && fields[0] == "cloned" { completed.push(fields[1].clone()) }
         if !frame.contains(" checked") { continue }
-        assert frame.starts_with("  ${completed.len()}/$jobs checked · ")
+        assert frame.starts_with("  ${completed.len()}/$workers checked · ")
         // Fixture names and punctuation occupy one cell per character.
         let width = 0u64
         for _ in frame.chars() { width += 1 }
@@ -487,7 +488,7 @@ priv fn terminal_frames(home: str, cols: u64, jobs: u64, extra: str) -> Vec<str>
         for name in completed { assert !frame.contains(name) }
         frames.push(move frame)
     }
-    assert completed.len() == jobs
+    assert completed.len() == workers
     frames
 }
 

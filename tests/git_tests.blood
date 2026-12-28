@@ -352,7 +352,7 @@ test "replaced checkout" {
         let victim = paths[1]
         let before = f.state(victim)?
         f.os("cp", ["-a", victim.clone(), "replacement"])?
-        let out = f.sync(["--force-update", "--jobs", "1"], 1, ["INJECT=swap", "VICTIM=$victim"])?
+        let out = f.sync(["--force-update", "--workers", "1"], 1, ["INJECT=swap", "VICTIM=$victim"])?
         f.matches(out, r"blocked[[:space:]]+beta([^[:alnum:]_]|$).*stale")?
         assert f.state("${f.home}/original")? == before
         assert f.state(victim)? == before
@@ -683,7 +683,7 @@ test "force batch and stale plan" {
             f.publish(name)?
         }
         f.add("zzlast")?
-        f.sync(["--force-update", "--jobs", "1"], 1, ["INJECT=stale", "VICTIM=$stale"])?
+        f.sync(["--force-update", "--workers", "1"], 1, ["INJECT=stale", "VICTIM=$stale"])?
         for name in ["alpha", "beta", "healthy", "zzlast"] {
             let path = "${f.owner}/$name"
             assert f.head(path)? == tip
