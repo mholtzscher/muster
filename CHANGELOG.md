@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.0](https://github.com/mholtzscher/muster/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** show and initialize the Muster config file ([#35](https://github.com/mholtzscher/muster/issues/35)) ([ce4edc2](https://github.com/mholtzscher/muster/commit/ce4edc218c16a17b8569532c62060573eed2efba))
+* **cli:** sync configured organizations when muster runs without arguments ([#34](https://github.com/mholtzscher/muster/issues/34)) ([3002c92](https://github.com/mholtzscher/muster/commit/3002c923e3b89642df2e4957e52f34b6044d2e23))
+* **config:** expand tilde in TOML dir ([#32](https://github.com/mholtzscher/muster/issues/32)) ([d0dc851](https://github.com/mholtzscher/muster/commit/d0dc851e477b98b6c247d306230fd521f3459a4a))
+
 ## [0.7.0](https://github.com/mholtzscher/muster/compare/v0.6.0...v0.7.0) (2026-12-29)
 
 
