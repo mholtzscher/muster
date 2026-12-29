@@ -54,7 +54,7 @@ For each setting, Muster validates only the first value it finds.
 For example, `config.toml` can set these values:
 
 ```toml
-dir = "/home/alex/code"
+dir = "~/code"
 workers = 8
 verbose = true
 include_archived = true
@@ -63,6 +63,10 @@ visibility = "all"
 include = []
 exclude = []
 ```
+
+In `config.toml` only, a `dir` of `~` expands to `$HOME` and `~/...`
+expands under `$HOME`; `~someone/...` and other paths are used as
+written. This expansion does not apply to `--dir` or `MUSTER_DIR`.
 
 Muster runs at most 8 repositories concurrently by default.
 

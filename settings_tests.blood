@@ -26,6 +26,32 @@ test "settings merge per key and explicit defaults win" {
     }
 }
 
+test "config dir expands only exact tilde and tilde-slash prefixes" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path, "dir = '~/code'")?
+        assert parse(argv(["user", "a"]))?.directory == "/home/test/code"
+        std.sys.write_text(path, "dir = '~'")?
+        assert parse(argv(["user", "a"]))?.directory == "/home/test"
+        std.sys.write_text(path, "dir = '~//code'")?
+        assert parse(argv(["user", "a"]))?.directory == "/home/test//code"
+        std.sys.write_text(path, "dir = '~/../code'")?
+        assert parse(argv(["user", "a"]))?.directory == "/home/test/../code"
+        std.sys.write_text(path, "dir = '~someone/code'")?
+        assert parse(argv(["user", "a"]))?.directory == "~someone/code"
+        std.sys.write_text(path, "dir = 'relative/code'")?
+        assert parse(argv(["user", "a"]))?.directory == "relative/code"
+        std.sys.write_text(path, "dir = '/abs/code'")?
+        assert parse(argv(["user", "a"]))?.directory == "/abs/code"
+        std.sys.write_text(path, "dir = '~/code'")?
+        std.sys.Env.Test.set("MUSTER_DIR", "~/env")
+        assert parse(argv(["user", "a"]))?.directory == "~/env"
+        assert parse(argv(["user", "a", "--dir", "~/cli"]))?.directory == "~/cli"
+    }
+}
+
 priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { RunError } {
     try {
         let _ = parse(argv(words))?
