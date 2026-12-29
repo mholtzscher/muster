@@ -10,27 +10,6 @@ priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Proc
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
     std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let args = std.os.args_bytes()
-    if args.is_empty() {
-        let targets = parse_bare()?
-        let status: u8 = 0
-        for options in move targets {
-            match (try sync_and_report(options)) {
-                .Ok(code) => {
-                    if code > status { status = code }
-                },
-                .Err(err) => {
-                    if err is .OutputFailed(_) { fail err }
-                    let (_, login) = target_parts(options.target)
-                    let text = "$login: ${render_run_error(err)}\n"
-                    std.sys.Stdio.write_err_bytes_no_sigpipe(text) catch {
-                        std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
-                    }
-                    status = 2
-                },
-            }
-        }
-        return status
-    }
     let parsed = parse_args(args) catch {
         cli.Usage { message, code, .. } => {
             let text = if message.ends_with("\n") { message } else { "$message\n" }
@@ -47,6 +26,26 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
     }
     match move parsed {
         .Sync(options) => sync_and_report(options)?,
+        .Bare(targets) => {
+            let status: u8 = 0
+            for options in move targets {
+                match (try sync_and_report(options)) {
+                    .Ok(code) => {
+                        if code > status { status = code }
+                    },
+                    .Err(err) => {
+                        if err is .OutputFailed(_) { fail err }
+                        let (_, login) = target_parts(options.target)
+                        let text = "$login: ${render_run_error(err)}\n"
+                        std.sys.Stdio.write_err_bytes_no_sigpipe(text) catch {
+                            std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
+                        }
+                        status = 2
+                    },
+                }
+            }
+            status
+        },
         .Config(options) => run_config(options)?,
     }
 }

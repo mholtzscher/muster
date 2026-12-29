@@ -65,7 +65,7 @@ priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fa
 
 priv fn bare_parse_error() -> str needs { std.sys.Env, std.sys.Fs } fails { RunError } {
     try {
-        let _ = parse_bare()?
+        let _ = parse_bare(RootOptions {})?
         ""
     } catch {
         RunError.InvalidOptions(message) => message.clone(),
@@ -627,37 +627,42 @@ test "config workers zero, empty HOME, invalid UTF-8 config and CLI-first usage 
     }
 }
 
-test "bare sync selects every org table in TOML order" {
+test "bare sync selects orgs then users in file order within each group" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
         std.sys.write_text("/home/test/.config/muster/config.toml",
-            "dir = 'code'\nworkers = 3\n[user.ignored]\nvisibility = 'private'\n[org.Second]\ninclude_archived = true\nvisibility = 'private'\n[org.first]\n[org.THIRD]\npost_clone = 'third-clone'")?
-        let targets = parse_bare()?
-        assert targets.len() == 3
+            "dir = 'code'\nworkers = 3\n[user.first-user]\nvisibility = 'private'\n[org.Second]\ninclude_archived = true\nvisibility = 'private'\n[org.first]\n[user.Second]\npost_clone = 'second-user-clone'\n[org.THIRD]\npost_clone = 'third-clone'")?
+        let targets = parse_bare(RootOptions {})?
+        assert targets.len() == 5
         assert targets[0].target is .Org("Second")
         assert targets[1].target is .Org("first")
         assert targets[2].target is .Org("THIRD")
-        assert targets[0].mode is .Sync && targets[1].mode is .Sync && targets[2].mode is .Sync
+        assert targets[3].target is .User("first-user") && targets[4].target is .User("Second")
+        assert targets[0].mode is .Sync && targets[1].mode is .Sync && targets[2].mode is .Sync && targets[3].mode is .Sync && targets[4].mode is .Sync
         assert targets[0].filter.include_archived && targets[0].filter.visibility is .Private
         assert !targets[1].filter.include_archived && targets[1].filter.visibility is .All
         assert targets[2].hooks.post_clone == .Some("third-clone")
+        assert targets[3].filter.visibility is .Private && !targets[3].filter.include_archived
+        assert targets[4].hooks.post_clone == .Some("second-user-clone")
     }
 }
 
-test "bare sync fails actionably without configured orgs" {
+test "bare sync fails actionably without configured targets and user-only works" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
         let path = "/home/test/.config/muster/config.toml"
         std.sys.write_text(path, "[user.example]\nvisibility = 'private'")?
-        assert bare_parse_error()?.contains("[org.example]")
+        let user_only = parse_bare(RootOptions {})?
+        assert user_only.len() == 1 && user_only[0].target is .User("example") && user_only[0].filter.visibility is .Private
         std.sys.write_text(path, "[org]")?
-        assert bare_parse_error()?.contains("[org.example]")
+        let hint = bare_parse_error()?
+        assert hint.contains("[org.example]") && hint.contains("[user.octocat]")
     }
 }
 
-test "bare sync validates org names duplicates and structure despite env overrides" {
+test "bare sync validates org and user names duplicates and structure despite env overrides" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -677,10 +682,16 @@ test "bare sync validates org names duplicates and structure despite env overrid
         assert bare_parse_error()? == "org must be a table in config.toml"
         std.sys.write_text(path, "[org]\nacme = 1")?
         assert bare_parse_error()? == "org.acme must be a table in config.toml"
+        std.sys.write_text(path, "[user.\"bad name\"]")?
+        assert bare_parse_error()? == "bad name is not a valid GitHub user login in config.toml"
+        std.sys.write_text(path, "[user.Acme]\n[user.acme]")?
+        assert bare_parse_error()? == "duplicate user.acme table in config.toml"
+        std.sys.write_text(path, "user = 1")?
+        assert bare_parse_error()? == "user must be a table in config.toml"
     }
 }
 
-test "bare sync validates winning settings for every org" {
+test "bare sync validates winning settings for every target" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -688,11 +699,17 @@ test "bare sync validates winning settings for every org" {
         std.sys.write_text(path, "[org.first]\n[org.Second]\nvisibility = 'hidden'")?
         assert bare_parse_error()? ==
             "org.Second.visibility in config.toml must be all, public, private, or internal"
+        std.sys.write_text(path, "[org.first]\n[user.Second]\nvisibility = 'hidden'")?
+        assert bare_parse_error()? ==
+            "user.Second.visibility in config.toml must be all, public, private, or internal"
         std.sys.Env.Test.set("MUSTER_VISIBILITY", "public")
-        let targets = parse_bare()?
+        let targets = parse_bare(RootOptions {})?
         assert targets.len() == 2 && targets[1].filter.visibility is .Public
         std.sys.Env.Test.unset("MUSTER_VISIBILITY")
         std.sys.Env.Test.set("MUSTER_VERBOSE", "bad")
         assert bare_parse_error()? == "MUSTER_VERBOSE must be a boolean"
+        std.sys.Env.Test.set("MUSTER_VISIBILITY", "public")
+        let flagged = parse_bare(RootOptions { verbose: true })?
+        assert flagged.len() == 2 && flagged[0].verbose && flagged[1].verbose
     }
 }

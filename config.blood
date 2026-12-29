@@ -20,7 +20,9 @@ exclude = []
 # post_clone = "mise install"
 # post_update = "mise install"
 
-# Uncomment an org table to sync it with `muster` (no arguments).
+# Uncomment the org and user tables you want to sync with `muster`.
+# Muster syncs org tables first, then user tables, each in file order,
+# including empty tables.
 # [org.anomalyco]
 # include_archived = false
 # include_forks = true
@@ -31,10 +33,10 @@ exclude = []
 # post_clone = "mise install"
 # post_update = "mise install"
 
-# Empty org tables inherit the global settings above.
+# Empty tables inherit the global settings above.
 # [org.example]
 
-# Per-user override example.
+# Per-user example. User tables also run configured hooks.
 # [user.octocat]
 # include_forks = false
 
