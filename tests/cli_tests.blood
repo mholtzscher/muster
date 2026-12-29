@@ -169,12 +169,13 @@ test "help without tools" {
         for name in ["git", "gh"] {
             let _ = run(home, tool("rm"), ["$home/bin/$name"], "", 0)?
         }
-        for sub in ["", "org", "user"] {
+        for sub in ["", "org", "user", "config"] {
             let args: Vec<str> = if sub.is_empty() { ["--help"] } else { [sub.clone(), "--help"] }
             let text = words(std.text.lower(invoke(home, args, "", 0)?))
             assert text.split("usage:").len() == 2
             assert text.contains("usage: muster ")
-            if !sub.is_empty() {
+            if sub == "config" { assert text.contains("--init") }
+            if sub == "org" || sub == "user" {
                 let options = text.replace("<", "").replace(">", "")
                 assert options.contains("--dir path destination root. [default: .]")
                 assert options.contains("--workers n maximum concurrent repository workers. [default: 8]")
@@ -249,6 +250,64 @@ test "malformed config blocks discovery but leaves help and version available" {
         assert !invoke(home, ["--version"], "", 0)?.trim().is_empty()
         assert !std.sys.Fs.exists("$home/calls")?
         assert entries("$home/work")?.is_empty()
+    }
+}
+
+test "config prints verbatim and hints --init when missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        std.sys.Fs.make_dir_all("$home/work")?
+        let err = invoke(home, ["config"], "", 2)?
+        assert err.contains("muster config --init")
+
+        let path = "$home/.config/muster/config.toml"
+        std.sys.Fs.make_dir_all("$home/.config/muster")?
+        for content in ["# café · muster  \nworkers = 2   \n# no newline  ", "workers = ["] {
+            std.sys.write_text(path, content)?
+            assert invoke(home, ["config"], "MUSTER_WORKERS=bad", 0)? == content
+        }
+        std.sys.Fs.write(path, [255])?
+        assert invoke(home, ["config"], "", 2)?.contains("invalid UTF-8")
+    }
+}
+
+test "config --init creates commented defaults once without overwriting" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        std.sys.Fs.make_dir_all("$home/work")?
+        let path = "$home/.config/muster/config.toml"
+        assert invoke(home, ["config", "--init"], "", 0)?.contains(path)
+        let template = std.sys.Fs.read_text(path)?
+        let org_start = template.find("# [org.anomalyco]") ?? template.len()
+        let org_end = template.find_from("# [org.example]", org_start) catch { NotFound { .. } => template.len() }
+        assert org_start < org_end && org_end < template.len()
+        assert template.contains("# [user.octocat]")
+        let global_part = template[0..org_start]
+        let org_part = template[org_start..org_end]
+        for line in ["dir = \".\"", "workers = 8", "verbose = false", "include_archived = false",
+            "include_forks = true", "visibility = \"all\"", "include = []", "exclude = []"] {
+            assert global_part.lines().contains(line.clone())
+        }
+        assert global_part.contains("# post_clone = ")
+        assert global_part.contains("# post_update = ")
+        let visibility_comment = "# Repository visibility: \"all\", \"public\", \"private\", or \"internal\"."
+        assert global_part.lines().contains(visibility_comment.clone())
+        assert org_part.lines().contains(visibility_comment)
+        for prefix in ["# include_archived = ", "# include_forks = ", "# visibility = ", "# include = ",
+            "# exclude = ", "# post_clone = ", "# post_update = "] {
+            assert org_part.contains(prefix)
+        }
+        assert invoke(home, [], "", 2)?.contains("[org.example]")
+
+        for content in ["# edited café\nworkers = 3   ", "workers = ["] {
+            std.sys.write_text(path, content)?
+            let _ = invoke(home, ["config", "--init"], "", 2)?
+            assert std.sys.Fs.read_text(path)? == content
+        }
     }
 }
 

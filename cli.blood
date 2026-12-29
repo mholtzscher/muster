@@ -8,6 +8,8 @@ priv enum Command {
     User { options: SyncOptions },
     /// Sync repositories owned by an organization.
     Org { options: SyncOptions },
+    /// Show ~/.config/muster/config.toml, or create it with --init.
+    Config { options: ConfigOptions },
 }
 
 @derive(cli.Command)
@@ -59,10 +61,25 @@ priv struct SyncOptions {
     no_hooks: bool = false,
 }
 
-priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
+@derive(Copy, cli.Command)
+priv struct ConfigOptions {
+    /// Create the config file with default settings; refuses if it already exists.
+    init: bool = false,
+}
+
+priv enum Parsed {
+    Sync(Options),
+    Config(ConfigOptions),
+}
+
+priv fn parse_args(args: [std.bytes.Bytes]) -> Parsed needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
     let command = cli.parse_bytes<Command>(args)?
-    let file = read_config_file()?
-    resolve_options(move command, file)?
+    let (target, flags): (Target, SyncOptions) = match move command {
+        .Config { options } => return .Config(move options),
+        .User { options: flags } => (.User(flags.login.clone()), move flags),
+        .Org { options: flags } => (.Org(flags.login.clone()), move flags),
+    }
+    .Sync(resolve_options(move target, move flags, read_config_file()?)?)
 }
 
 priv fn parse_bare() -> Vec<Options> needs { std.sys.Env, std.sys.Fs } fails { RunError } {
@@ -70,7 +87,8 @@ priv fn parse_bare() -> Vec<Options> needs { std.sys.Env, std.sys.Fs } fails { R
     let logins = configured_org_logins(file)?
     let targets: Vec<Options> = []
     for login in move logins {
-        targets.push(resolve_options(.Org { options: SyncOptions { login } }, file)?)
+        let target = Target.Org(login.clone())
+        targets.push(resolve_options(move target, SyncOptions { login }, file)?)
     }
     targets
 }
@@ -107,12 +125,8 @@ priv fn configured_org_logins(file: toml.Value) -> Vec<str> fails { RunError } {
     logins
 }
 
-priv fn resolve_options(move command: Command,
+priv fn resolve_options(move target: Target, move flags: SyncOptions,
     file: toml.Value) -> Options needs { std.sys.Env } fails { RunError } {
-    let (target, flags): (Target, SyncOptions) = match move command {
-        .User { options: f } => (.User(f.login.clone()), move f),
-        .Org { options: f } => (.Org(f.login.clone()), move f),
-    }
     let directory = resolve_dir(flags.dir, file)?
     let workers_raw = resolve_workers(flags.workers, file)?
     let verbose = resolve_verbose(toggle(flags.verbose, flags.no_verbose), file)?
@@ -146,14 +160,8 @@ priv fn toggle(positive: bool, negative: bool) -> Option<bool> {
 }
 
 priv fn read_config_file() -> toml.Value needs { std.sys.Env, std.sys.Fs } fails { RunError } {
-    let .Some(home) = std.sys.Env.var("HOME") else { return .Table([]) }
-    if home.is_empty() { return .Table([]) }
-    let path = std.path.join(home, ".config/muster/config.toml")
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .Table([]),
-        std.sys.IoError { .. } => fail .InvalidOptions("could not read ~/.config/muster/config.toml"),
-        std.Malformed { .. } => fail .InvalidOptions("invalid UTF-8 in ~/.config/muster/config.toml"),
-    }
+    let .Some(path) = config_path() else { return .Table([]) }
+    let .Some(text) = read_config_text(path)? else { return .Table([]) }
     toml.parse(text) catch {
         toml.Error { .. } => fail .InvalidOptions("invalid TOML in ~/.config/muster/config.toml"),
     }

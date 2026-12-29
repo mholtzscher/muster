@@ -1,0 +1,97 @@
+namespace muster
+
+priv const CONFIG_TEMPLATE: str = """
+# Muster configuration.
+
+# Destination root for clones.
+dir = "."
+# Maximum concurrent repository workers.
+workers = 8
+verbose = false
+
+include_archived = false
+include_forks = true
+# Repository visibility: "all", "public", "private", or "internal".
+visibility = "all"
+include = []
+exclude = []
+
+# Optional hooks, run in each cloned or updated repository.
+# post_clone = "mise install"
+# post_update = "mise install"
+
+# Uncomment an org table to sync it with `muster` (no arguments).
+# [org.anomalyco]
+# include_archived = false
+# include_forks = true
+# Repository visibility: "all", "public", "private", or "internal".
+# visibility = "all"
+# include = ["api-*", "web-*"]
+# exclude = ["*-archived", "experimental-*"]
+# post_clone = "mise install"
+# post_update = "mise install"
+
+# Empty org tables inherit the global settings above.
+# [org.example]
+
+# Per-user override example.
+# [user.octocat]
+# include_forks = false
+
+"""
+
+priv fn config_path() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    if home.is_empty() { return .None }
+    .Some(std.path.join(home, ".config/muster/config.toml"))
+}
+
+priv fn read_config_text(path: str) -> Option<str> needs { std.sys.Fs } fails { RunError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { .. } => fail .InvalidOptions("could not read ~/.config/muster/config.toml"),
+        std.Malformed { .. } => fail .InvalidOptions("invalid UTF-8 in ~/.config/muster/config.toml"),
+    }
+    .Some(text)
+}
+
+priv fn run_config(options: ConfigOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { RunError } {
+    let .Some(path) = config_path() else {
+        fail .InvalidOptions("HOME is not set; cannot locate ~/.config/muster/config.toml")
+    }
+    if options.init {
+        init_config(path)?
+    } else {
+        let .Some(text) = read_config_text(path)? else {
+            fail .InvalidOptions("no config file at ~/.config/muster/config.toml; run `muster config --init` to create it")
+        }
+        stdout(text)?
+    }
+    0
+}
+
+priv fn init_config(path: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails { RunError } {
+    let parent = std.path.parent(path) catch {
+        std.NotFound { .. } => fail .InvalidOptions("could not create $path"),
+    }
+    std.sys.Fs.make_dir_all(parent) catch {
+        std.sys.IoError { .. } => fail .InvalidOptions("could not create $parent"),
+    }
+    let dest = std.path.OsPath.from_str(path)
+    let staged = std.sys.AtomicFile.create_os(dest, 0o600) catch {
+        std.sys.IoError { .. } => fail .InvalidOptions("could not create $path"),
+    }
+    let (temp, fd) = staged.into_parts()
+    defer std.sys.Fs.remove_os(temp) ?? ()
+    let written = try std.sys.Fs.write_all(fd, CONFIG_TEMPLATE)
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { .. } => fail .InvalidOptions("could not write $path"),
+    }
+    if written is .Err(_) { fail .InvalidOptions("could not write $path") }
+    // Hard-link fails if dest exists; a renaming publish would replace it.
+    std.sys.Fs.link_os(temp, dest) catch {
+        std.sys.IoError { kind: .Exists | .IsDir, .. } => fail .InvalidOptions("config file already exists: $path"),
+        std.sys.IoError { .. } => fail .InvalidOptions("could not create $path"),
+    }
+    stdout("created $path\n")?
+}

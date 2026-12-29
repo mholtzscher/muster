@@ -31,7 +31,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
         }
         return status
     }
-    let options = parse(args) catch {
+    let parsed = parse_args(args) catch {
         cli.Usage { message, code, .. } => {
             let text = if message.ends_with("\n") { message } else { "$message\n" }
             if code == 0 {
@@ -45,7 +45,10 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
         },
         _ => ?,
     }
-    sync_and_report(options)?
+    match move parsed {
+        .Sync(options) => sync_and_report(options)?,
+        .Config(options) => run_config(options)?,
+    }
 }
 
 pub fn main() -> u8 {
