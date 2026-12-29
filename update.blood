@@ -192,19 +192,15 @@ priv fn update_probe(repo: LocalClone, plan: muster.UpdatePlan, prepared: bool) 
     safety
 }
 
-priv fn probe_spawn_error() -> muster.RepoError {
-    .InspectFailed(muster.Diagnostic {
-        tool: .Git, failure: .Spawn, detail: "Cannot start Git for overwrite checks",
-    })
-}
-
 pub fn overwrite_safety(repo: LocalClone, update: muster.UpdatePlan) -> muster.OverwriteSafety
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     if !update_identity(repo)? { return .Indeterminate(.IdentityChanged) }
     let result = try {
         update_probe(repo, update, false)?
     } catch {
-        ProbeError.Spawn => fail probe_spawn_error(),
+        ProbeError.Spawn => fail .InspectFailed(muster.Diagnostic {
+            tool: .Git, failure: .Spawn, detail: "Cannot start Git for overwrite checks",
+        }),
         ProbeError.Blocked(reason) => .Indeterminate(reason),
     }
     result
@@ -279,36 +275,22 @@ priv fn update_exchange(mut child: std.sys.IoChild, request: str, expected: str)
     (reply.to_str() ?? "") == expected
 }
 
-priv enum LockedOutcome {
-    Committed,
-    Aborted,
-    Unsafe(muster.OverwriteSafety),
-    ProbeSpawn,
-}
-
-priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> LockedOutcome
+priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
     needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
     // Both refs are now locked. Reinspect the checkout in case the path,
     // symbolic HEAD, index or working files changed while waiting for Git.
-    if !(update_matches(repo, plan, discard) ?? false) || !update_refs_match(repo, plan) { return .Aborted }
-    let safety = update_probe(repo, plan, true) catch {
-        ProbeError.Spawn => return .ProbeSpawn,
-        ProbeError.Blocked(reason) => return .Unsafe(.Indeterminate(reason)),
-    }
-    match move safety {
-        .Safe => {},
-        other => return .Unsafe(move other),
-    }
-    if !(update_identity(repo) ?? false) { return .Aborted }
-    if (child.try_wait() ?? .Some(.Unknown)).is_some() { return .Aborted }
+    if !(update_matches(repo, plan, discard) ?? false) || !update_refs_match(repo, plan) { return false }
+    let safety = update_probe(repo, plan, true) catch { ProbeError.Spawn | ProbeError.Blocked(_) => return false }
+    if !(safety is .Safe) || !(update_identity(repo) ?? false) { return false }
+    if (child.try_wait() ?? .Some(.Unknown)).is_some() { return false }
     update_write(repo, plan)?
     if !(update_identity(repo) ?? false) {
         fail muster.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Checkout replaced during update; inspect index and worktree." }
     }
-    .Committed
+    true
 }
 
-priv fn update_transaction_detailed(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> LockedOutcome
+priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
     needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
     let cmd = std.sys.command("/usr/bin/env")
     cmd.args = muster.child_args(.Git, ["update-ref", "--stdin", "--no-deref", "-m", "muster: update"])
@@ -328,88 +310,48 @@ priv fn update_transaction_detailed(repo: LocalClone, plan: muster.UpdatePlan, d
         // EOF aborts the uncommitted transaction. Only a confirmed ref change
         // is a stale plan; a lock failure with unchanged refs is a Git error.
         let status = child.close_exit() ?? .Unknown
-        if !refs_still_current(repo, plan)? { return .Aborted }
+        if !refs_still_current(repo, plan)? { return false }
         fail muster.Diagnostic { tool: .Git, failure: .Terminated(status), detail: "Cannot prepare Git ref transaction; checkout unchanged." }
     }
 
     // Always close stdin and reap, even on broken pipes. EOF also aborts
     // an explicit transaction when Git cannot accept the abort command.
     let result = try update_locked(mut child, repo, plan, discard)
-    let commit = result is .Ok(.Committed)
+    let commit = result is .Ok(true)
     let acknowledged = if commit {
         update_exchange(mut child, "commit\n", "commit: ok\n")
     } else {
         update_exchange(mut child, "abort\n", "abort: ok\n")
     }
     let status = child.close_exit() ?? .Unknown
-    let outcome = match move result {
-        .Ok(outcome) => outcome,
-        .Err(d) => fail d,
-    }
+    if result is .Err(d) { fail d }
     if !acknowledged || !(status is .Code { code: 0 }) {
         let detail = if commit { "Checkout updated; cannot confirm ref commit. Inspect HEAD, index and worktree." }
             else { "Cannot confirm Git transaction abort." }
         fail muster.Diagnostic { tool: .Git, failure: .Terminated(status), detail }
     }
-    outcome
+    commit
 }
 
-priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
-    let outcome = update_transaction_detailed(repo, plan, discard)?
-    outcome is .Committed
-}
-
-// The overwrite suite runs once, under the prepared transaction, instead
-// of again before locking. Detailed callers keep its exact safety detail;
-// direct callers keep collapsing every failure to StalePlan.
-priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>, detailed: bool) -> muster.ApplyResult
+priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> muster.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
-    if detailed && !update_identity(repo)? { return .Blocked(.IndeterminateSafety(.IdentityChanged)) }
-    // The prepared transaction creates HEAD.lock itself and the probe under
-    // lock skips it, so a lock already present must be rejected here.
-    if std.sys.Fs.exists(std.path.join(repo.path, ".git/HEAD.lock")) ?? true {
-        if detailed { return .Blocked(.IndeterminateSafety(.HeadLock)) }
-        return .Blocked(.StalePlan)
-    }
     if !update_matches(repo, plan, discard)? || !update_refs_match(repo, plan) { return .Blocked(.StalePlan) }
     if std.sys.Fs.exists(std.path.join(repo.path, ".git/refs/heads/${plan.branch}.lock")) ?? true {
         return .Blocked(.StalePlan)
     }
-    let outcome = update_transaction_detailed(repo, plan, discard) catch {
+    if !(overwrite_safety(repo, plan)? is .Safe) { return .Blocked(.StalePlan) }
+    let committed = update_transaction(repo, plan, discard) catch {
         d => if discard.is_none() { fail .FastForwardFailed(d) } else { fail .ResetFailed(d) }
     }
-    match move outcome {
-        .Committed => .Applied,
-        .Aborted => .Blocked(.StalePlan),
-        .ProbeSpawn => {
-            if detailed { fail probe_spawn_error() }
-            .Blocked(.StalePlan)
-        },
-        .Unsafe(safety) => {
-            if !detailed { return .Blocked(.StalePlan) }
-            match move safety {
-                .Collision(paths) => .Blocked(.FileCollision(paths)),
-                .Indeterminate(reason) => .Blocked(.IndeterminateSafety(reason)),
-                .Safe => .Blocked(.StalePlan),
-            }
-        },
-    }
+    if committed { .Applied } else { .Blocked(.StalePlan) }
 }
 
-priv fn fast_forward(repo: LocalClone, plan: muster.UpdatePlan) -> muster.ApplyResult
+pub fn fast_forward(repo: LocalClone, plan: muster.UpdatePlan) -> muster.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
-    apply_update(repo, plan, .None, false)?
-}
-
-// For the sync fast-forward path: preserves the exact FileCollision /
-// IndeterminateSafety detail a pre-lock probe would have reported.
-pub fn fast_forward_prepared(repo: LocalClone, plan: muster.UpdatePlan) -> muster.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
-    apply_update(repo, plan, .None, true)?
+    apply_update(repo, plan, .None)?
 }
 
 pub fn reset(repo: LocalClone, plan: muster.ResetPlan) -> muster.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
-    apply_update(repo, plan.update, .Some(plan.commits_to_discard), false)?
+    apply_update(repo, plan.update, .Some(plan.commits_to_discard))?
 }

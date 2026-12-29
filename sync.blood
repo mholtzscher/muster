@@ -76,14 +76,17 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
     let comparison = muster.git.compare(local, remote)?
     let relation = comparison.relation
     let action = decide_update(options.mode, branch, move comparison, checkout.changes)
-    // Fast-forwards run the overwrite suite once, under the prepared ref
-    // transaction, and keep its exact safety detail. Resets keep the
-    // pre-preview probe so an unsafe reset is never offered, then recheck
-    // under lock in reset().
-    match move action {
+    let safety = match action {
+        .FastForward(plan) => muster.git.overwrite_safety(local, plan)?,
+        .Reset(plan) => muster.git.overwrite_safety(local, plan.update)?,
+        .Skip(reason) => return complete(repo, .Skipped(reason)),
+        .Block(reason) => return complete(repo, .Blocked(reason.clone())),
+        .Clone => return complete(repo, .Blocked(.StalePlan)),
+    }
+    match check_safety(move action, move safety) {
         .FastForward(plan) => {
             let .Behind(count) = relation else { return complete(repo, .Blocked(.StalePlan)) }
-            let result = muster.git.fast_forward_prepared(local, plan)?
+            let result = muster.git.fast_forward(local, plan)?
             match result {
                 .Applied => {
                     let absolute = absolute_path(local.path().to_owned())
@@ -100,14 +103,7 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
                 .Blocked(reason) => complete(repo, .Blocked(reason)),
             }
         },
-        .Reset(plan) => {
-            let safety = muster.git.overwrite_safety(local, plan.update)?
-            match check_safety(.Reset(plan), move safety) {
-                .Reset(plan) => .PendingReset { repo: local, plan },
-                .Block(reason) => complete(repo, .Blocked(reason)),
-                _ => complete(repo, .Blocked(.StalePlan)),
-            }
-        },
+        .Reset(plan) => .PendingReset { repo: local, plan },
         .Block(reason) => complete(repo, .Blocked(reason)),
         .Skip(reason) => complete(repo, .Skipped(reason)),
         .Clone => complete(repo, .Blocked(.StalePlan)),
