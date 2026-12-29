@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/mholtzscher/muster/compare/v0.8.0...v0.9.0) (2026-12-29)
+
+
+### Features
+
+* **cli:** sync configured users and accept verbosity flags on the root command ([#36](https://github.com/mholtzscher/muster/issues/36)) ([1aca398](https://github.com/mholtzscher/muster/commit/1aca3986c1c94f2fa768fe7aabb8a698db4b03ce))
+
 ## [0.8.0](https://github.com/mholtzscher/muster/compare/v0.7.0...v0.8.0) (2026-12-29)
 
 
