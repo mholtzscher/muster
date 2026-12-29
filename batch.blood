@@ -99,8 +99,44 @@ priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: 
 }
 
 
-priv fn apply_resets(mut batch: Batch, hooks: Hooks, verbose: bool, color: bool)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { RunError } {
+priv enum ResetEvent {
+    Finished(RepoResult),
+}
+
+// One reset, including its revalidation under lock and hook. Workers never
+// write output; the coordinator records each result as it arrives.
+priv fn reset_repo(move pending: Pending, hooks: Hooks) -> RepoResult
+    needs { std.sys.Fs, std.sys.Process } {
+    let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
+        .Ok(.Applied) => {
+            let absolute = absolute_path(pending.repo.path().to_owned())
+            let event = HookEvent.Reset {
+                repo: pending.repo.id().to_owned(),
+                path: absolute,
+                branch: pending.plan.update.branch,
+                old_commit: pending.plan.update.current_commit,
+                new_commit: pending.plan.update.target_commit,
+            }
+            let hook = run_hook(hooks, event)
+            Outcome.Reset(hook)
+        },
+        .Ok(.Blocked(reason)) => Outcome.Blocked(reason),
+        .Err(err) => Outcome.Failed(err),
+    }
+    RepoResult { id: pending.repo.id().to_owned(), outcome }
+}
+
+priv fn receive_reset(mut batch: Batch, channel: std.sync.Channel<ResetEvent>, verbose: bool, color: bool)
+    needs { std.sys.Stdio } fails { RunError } {
+    let event = channel.recv() catch {
+        std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
+    }
+    let .Finished(result) = move event
+    record(mut batch, move result, verbose, color)?
+}
+
+priv fn apply_resets(mut batch: Batch, hooks: Hooks, workers: WorkerCount, verbose: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
     let count = batch.resets.len()
     if count == 0 { return }
     let noun = if count == 1 { "repository" } else { "repositories" }
@@ -108,28 +144,40 @@ priv fn apply_resets(mut batch: Batch, hooks: Hooks, verbose: bool, color: bool)
     for pending in batch.resets {
         list.push("${render_reset(pending.repo.id().to_owned(), pending.plan)}\n")
     }
+    // The complete preview must reach stderr before any reset worker starts.
     write_reset_list(list)?
     let resets = std.mem.replace(mut batch.resets, [])
-    for pending in move resets {
-        let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
-            .Ok(.Applied) => {
-                let absolute = absolute_path(pending.repo.path().to_owned())
-                let event = HookEvent.Reset {
-                    repo: pending.repo.id().to_owned(),
-                    path: absolute,
-                    branch: pending.plan.update.branch,
-                    old_commit: pending.plan.update.current_commit,
-                    new_commit: pending.plan.update.target_commit,
+    let total = resets.len()
+    let max_workers: u64 = workers
+    let limit = std.num.min(total, max_workers)
+    // One Finished event per worker, so every started worker can report even
+    // if the coordinator stops receiving after an output failure.
+    let channel = std.sync.Channel.new<ResetEvent>(limit)
+    let error: Option<RunError> = .None
+    scope {
+        let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let next: u64 = 0
+        for checked in 0..total {
+            while next < total && next - checked < limit {
+                let index = next
+                let task = fork {
+                    let result = reset_repo(move resets[index].clone(), hooks)
+                    let _ = channel.send(.Finished(move result))
                 }
-                let hook = run_hook(hooks, event)
-                Outcome.Reset(hook)
-            },
-            .Ok(.Blocked(reason)) => Outcome.Blocked(reason),
-            .Err(err) => Outcome.Failed(err),
+                handles.push_linear(move task)
+                next += 1
+            }
+            let received = try receive_reset(mut batch, channel, verbose, color)
+            if received is .Err(err) {
+                error = .Some(err)
+                break
+            }
         }
-        let result = RepoResult { id: pending.repo.id().to_owned(), outcome }
-        record(mut batch, move result, verbose, color)?
+        for task in move handles { std.tasks.Task.join_ok(move task) }
     }
+    std.sync.Channel.close(channel)
+    std.sync.Channel.release(move channel)
+    if error is .Some(err) { fail err }
 }
 
 priv fn write_reset_list(bytes: [u8]) -> ()

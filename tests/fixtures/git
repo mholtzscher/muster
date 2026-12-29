@@ -17,6 +17,38 @@ if [ "$WATCH" = 1 ]; then
         fi ;;
     esac
 fi
+# Overlap barrier for concurrent resets: hold each reset transaction open
+# until $BARRIER resets are inside it, recording the peak marker count in
+# $HOME/peak. No sleeps: a peer worker arriving is the release event, and a
+# serial coordinator never arrives (the test harness timeout fails it).
+if [ -n "$BARRIER" ]; then
+    case " $* " in
+      *" update-ref --stdin "*)
+        marker="$HOME/barrier-${PWD##*/}"
+        mkdir "$marker" 2>/dev/null
+        mkdir "$HOME/entered-${PWD##*/}" 2>/dev/null
+        while ! mkdir "$HOME/.barrier-lock" 2>/dev/null; do :; done
+        n=0
+        for d in "$HOME"/barrier-*; do if [ -d "$d" ]; then n=$((n + 1)); fi; done
+        p=0
+        if [ -f "$HOME/peak" ]; then p=$(cat "$HOME/peak"); fi
+        if [ "$n" -gt "$p" ]; then printf '%s' "$n" > "$HOME/peak"; fi
+        rmdir "$HOME/.barrier-lock"
+        while :; do
+            n=0
+            entered=0
+            for d in "$HOME"/barrier-*; do if [ -d "$d" ]; then n=$((n + 1)); fi; done
+            for d in "$HOME"/entered-*; do if [ -d "$d" ]; then entered=$((entered + 1)); fi; done
+            if [ "$n" -ge "$BARRIER" ]; then break; fi
+            # The last reset(s) may have no peer left to overlap with.
+            if [ -n "$BARRIER_TOTAL" ] && [ "$entered" -ge "$BARRIER_TOTAL" ]; then break; fi
+        done
+        "$REAL" "$@"
+        s=$?
+        rmdir "$marker" 2>/dev/null
+        exit "$s" ;;
+    esac
+fi
 case " $* " in
   *" clone "*)
     case "$INJECT" in
