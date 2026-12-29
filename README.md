@@ -21,14 +21,9 @@ gh auth login --hostname github.com  # Skip if already signed in.
 Muster clones repositories into `~/code/<owner>/<repo>` in these examples.
 It skips archived repositories by default.
 
-Run `./muster` without a subcommand to sync every `[org.<login>]` table,
-then every `[user.<login>]` table, in `~/.config/muster/config.toml`.
-Tables sync in file order within each group, including empty tables and
-configs with only user tables. An uncommented user table runs the normal
-sync, including its hooks. Without a subcommand, Muster uses only the
-normal sync, so use `org` or `user` with `--clone-only` or
-`--force-update` for those modes. See [Configuration](#configuration) for
-an example and the exit statuses.
+Run `./muster` without a subcommand to sync every `[org.<login>]` and
+`[user.<login>]` table in `~/.config/muster/config.toml`. See
+[Configuration](#configuration) for an example and the exit statuses.
 
 Run the same command again to clone new repositories and fast-forward clean
 default branches. Muster leaves feature branches and local commits alone.
@@ -63,9 +58,9 @@ finds in this order:
 4. Muster's built-in default.
 
 Run `./muster --verbose` to show current and skipped repositories for every
-target. `./muster --no-verbose` turns this off. Both flags override the
-environment and file values. Other sync flags remain available only on
-`org` and `user`.
+target. `./muster --no-verbose` turns verbose output off for that run.
+All other sync flags, including `--clone-only` and `--force-update`, require
+an explicit `org` or `user` subcommand.
 
 Filter settings (`include_archived`, `include_forks`, `visibility`,
 `include`, and `exclude`) add one layer between the environment variable
@@ -79,8 +74,11 @@ If `config.toml` has a syntax error, Muster can't sync repositories even if
 you set these values with flags. Help and version still work.
 For each setting, Muster validates only the first value it finds.
 
-For example, `./muster` without a subcommand syncs `anomalyco` first and
-`octocat` second, even though the `[user.octocat]` table is empty:
+`./muster` without a subcommand syncs organizations, then users, sequentially
+and in file order within each group. You can configure just users or just
+organizations. Even empty tables select a target.
+For example, `anomalyco` syncs before `octocat`, even though the
+`[user.octocat]` table is empty:
 
 ```toml
 [org.anomalyco]
@@ -89,18 +87,15 @@ exclude = ["*-old"]
 [user.octocat]
 ```
 
-Existing environment, filter, and hook settings apply to each target as
-they would to `./muster org <login>` or `./muster user <login>`. Muster
-validates the configuration for every configured organization and user before
-it syncs any of them. If no `[org.<login>]` or `[user.<login>]` table
-exists, or the configuration is invalid, Muster syncs nothing and exits with
-status `2`.
-
-Without a subcommand, Muster syncs organizations, then users, sequentially,
-prints a summary for each target, and continues after a failure. It exits
-with `0` after complete success, `1` after a repository or hook failure,
-and `2` after a discovery or setup error. If failures have different
-statuses, the highest status wins.
+Existing environment, filter, and hook settings apply to each target as they
+would to `./muster org <login>` or `./muster user <login>`. Muster validates
+every configured target before syncing any of them. If no
+`[org.<login>]` or `[user.<login>]` table exists, or if the configuration
+is invalid, Muster syncs nothing and exits with status `2`. It prints a
+summary per target, continues after a failure, and exits with `0` on
+complete success, `1` after a repository or hook failure, or `2` after a
+discovery or setup error. If failures have different statuses, the highest
+status wins.
 
 For example, `config.toml` can set these values:
 
@@ -121,7 +116,6 @@ written. This expansion does not apply to `--dir` or `MUSTER_DIR`.
 
 Muster runs at most 8 repositories concurrently by default.
 
-Use `--no-verbose` to turn off verbose output for one run.
 Use `--no-include-archived` to skip archived repositories for that run.
 See [Filtering](#filtering) for the other filter flags.
 

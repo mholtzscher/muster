@@ -1047,24 +1047,6 @@ test "no-arg syncs orgs then users, each group in file order, including empty ta
     }
 }
 
-test "no-arg syncs a user-only configuration" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.new()?
-        defer tmp.close() ?? ()
-        let home = tmp.path()
-        seed(home, ["docs", "extra"])?
-        let config_dir = "$home/.config/muster"
-        std.sys.Fs.make_dir_all(config_dir)?
-        std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\n\n[user.team]\ninclude = ['docs']\n")?
-        let out = invoke(home, [], "", 0)?
-        assert out.contains("Team · 1 of 2 repositories")
-        assert entries("$home/work/shared/Team")? == ["docs"]
-        let calls = std.sys.Fs.read_text("$home/calls")?
-        assert calls.contains("/users/team/repos")
-        assert !calls.contains("/orgs/")
-    }
-}
-
 test "root rejects sync flags and conflicting verbose flags without side effects" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

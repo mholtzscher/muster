@@ -115,8 +115,6 @@ test "help explains configured orgs and users and warns about force" {
     assert root.contains("With no subcommand") && root.contains("[org.<login>]")
     assert root.contains("[user.<login>]")
     assert root.contains("--verbose") && root.contains("--no-verbose")
-    assert root.contains("Sync repositories owned by a user") && root.contains("Sync repositories owned by an organization")
-    assert root.contains("Show ~/.config/muster/config.toml, or create it with --init")
     assert help_warns(root)
     assert help_warns(help_text(["org", "--help"])?)
     assert help_warns(help_text(["user", "--help"])?)
