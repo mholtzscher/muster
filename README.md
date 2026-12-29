@@ -15,10 +15,18 @@ gh auth login --hostname github.com  # Skip if already signed in.
 
 ./muster org anomalyco --dir ~/code
 ./muster user octocat --dir ~/code
+./muster
 ```
 
 Muster clones repositories into `~/code/<owner>/<repo>` in these examples.
 It skips archived repositories by default.
+
+Run `./muster` with no arguments to sync every `[org.<login>]` table in
+`~/.config/muster/config.toml` in file order, including empty tables.
+Bare `muster` does not sync `[user.<login>]` tables. It runs only the
+normal sync, so use `org` or `user` with `--clone-only` or
+`--force-update` for those modes. See [Configuration](#configuration) for
+an example and the exit statuses.
 
 Run the same command again to clone new repositories and fast-forward clean
 default branches. Muster leaves feature branches and local commits alone.
@@ -30,8 +38,8 @@ Run `./muster org --help` or `./muster user --help` for all options.
 
 ## Configuration
 
-For `dir`, `workers`, and `verbose`, `org` and `user` use the first value
-they find in this order:
+For `dir`, `workers`, and `verbose`, Muster uses the first value it
+finds in this order:
 
 1. A flag you pass on the command line.
 2. The corresponding environment variable: `MUSTER_DIR`, `MUSTER_WORKERS`,
@@ -50,6 +58,28 @@ Hooks use a different precedence; see [Hooks](#hooks).
 If `config.toml` has a syntax error, Muster can't sync repositories even if
 you set these values with flags. Help and version still work.
 For each setting, Muster validates only the first value it finds.
+
+For example, a bare `./muster` run syncs `anomalyco` first and `example`
+second, even though the `example` table is empty:
+
+```toml
+[org.anomalyco]
+exclude = ["*-old"]
+
+[org.example]
+```
+
+Existing environment, filter, and hook settings apply to each organization
+as they would to `./muster org <login>`. Muster validates the configuration
+for every configured organization before it syncs any of them. If no
+`[org.<login>]` table exists or the configuration is invalid, Muster syncs
+nothing and exits with status `2`.
+
+A bare run syncs organizations sequentially, prints a summary for each
+organization, and continues after a failure. It exits with `0` after
+complete success, `1` after a repository or hook failure, and `2` after a
+discovery or setup error. If failures have different statuses, the highest
+status wins.
 
 For example, `config.toml` can set these values:
 
@@ -74,8 +104,10 @@ Use `--no-verbose` to turn off verbose output for one run.
 Use `--no-include-archived` to skip archived repositories for that run.
 See [Filtering](#filtering) for the other filter flags.
 
-You can specify the target user or organization and the update mode
-(`--clone-only` or `--force-update`) only on the command line.
+You can specify the target user or organization with `org` or `user` on
+the command line, or list `[org.<login>]` tables for a bare run. You can
+specify the update mode (`--clone-only` or `--force-update`) only on the
+command line, so a bare run always uses the normal sync.
 
 ## Filtering
 
