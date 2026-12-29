@@ -16,122 +16,108 @@ priv struct SyncOptions {
     login: str,
     /// Destination root. [default: .]
     @cli.Command(value_name: "PATH")
-    dir: Option<str>,
+    dir: Option<str> = .None,
     /// Maximum concurrent repository workers. [default: 8]
     @cli.Command(value_name: "N")
-    workers: Option<u64>,
+    workers: Option<u64> = .None,
     /// Show current and skipped repositories.
     @cli.Command(conflicts: "no_verbose")
-    verbose: bool,
+    verbose: bool = false,
     /// Disable verbose output.
-    no_verbose: bool,
+    no_verbose: bool = false,
     /// Include archived repositories.
     @cli.Command(conflicts: "no_include_archived")
-    include_archived: bool,
+    include_archived: bool = false,
     /// Exclude archived repositories.
-    no_include_archived: bool,
+    no_include_archived: bool = false,
     /// Include forked repositories [default: true].
     @cli.Command(conflicts: "no_include_forks")
-    include_forks: bool,
+    include_forks: bool = false,
     /// Exclude forked repositories.
-    no_include_forks: bool,
+    no_include_forks: bool = false,
     /// Filter repositories by visibility (all, public, private, internal) [default: all].
     @cli.Command(value_name: "LEVEL")
-    visibility: Option<str>,
+    visibility: Option<str> = .None,
     /// Include repositories matching a glob pattern (repeatable).
     @cli.Command(value_name: "PATTERN")
-    include: Vec<str>,
+    include: Vec<str> = [],
     /// Exclude repositories matching a glob pattern (repeatable).
     @cli.Command(value_name: "PATTERN")
-    exclude: Vec<str>,
+    exclude: Vec<str> = [],
     /// Leave existing clones unchanged.
     @cli.Command(conflicts: "force_update")
-    clone_only: bool,
+    clone_only: bool = false,
     /// Can remove local commits from a branch without prompting.
-    force_update: bool,
+    force_update: bool = false,
     /// Shell command to run in each newly cloned repository.
     @cli.Command(value_name: "CMD")
-    post_clone: Option<str>,
+    post_clone: Option<str> = .None,
     /// Shell command to run in each updated or reset repository.
     @cli.Command(value_name: "CMD")
-    post_update: Option<str>,
+    post_update: Option<str> = .None,
     /// Skip configured post-clone and post-update hooks.
-    no_hooks: bool,
+    no_hooks: bool = false,
 }
 
 priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
     let command = cli.parse_bytes<Command>(args)?
-    let (flags, org) = match move command {
-        .User { options: f } => (move f, false),
-        .Org { options: f } => (move f, true),
-    }
     let file = read_config_file()?
-    resolve_options(move flags, org, file)?
+    resolve_options(move command, file)?
 }
 
 priv fn parse_bare() -> Vec<Options> needs { std.sys.Env, std.sys.Fs } fails { RunError } {
     let file = read_config_file()?
     let logins = configured_org_logins(file)?
     let targets: Vec<Options> = []
-    for login in logins {
-        let flags = SyncOptions {
-            login: login.clone(),
-            dir: .None,
-            workers: .None,
-            verbose: false,
-            no_verbose: false,
-            include_archived: false,
-            no_include_archived: false,
-            include_forks: false,
-            no_include_forks: false,
-            visibility: .None,
-            include: [],
-            exclude: [],
-            clone_only: false,
-            force_update: false,
-            post_clone: .None,
-            post_update: .None,
-            no_hooks: false,
-        }
-        targets.push(resolve_options(move flags, true, file)?)
+    for login in move logins {
+        targets.push(resolve_options(.Org { options: SyncOptions { login } }, file)?)
     }
     targets
 }
 
-priv fn configured_org_logins(file: toml.Value) -> Vec<str> fails { RunError } {
-    let actionable = "add an [org.example] table to ~/.config/muster/config.toml to sync configured organizations"
-    let .Some(org_table) = file.get("org") else { fail .InvalidOptions(actionable.clone()) }
-    let .Table(org_entries) = org_table else {
-        fail .InvalidOptions("org must be a table in config.toml")
+priv fn section_entries(file: toml.Value, section: str) -> Vec<toml.Entry> fails { RunError } {
+    let .Some(raw) = file.get(section) else { return [] }
+    let .Table(entries) = raw else {
+        fail .InvalidOptions("$section must be a table in config.toml")
     }
+    entries
+}
+
+priv fn configured_org_logins(file: toml.Value) -> Vec<str> fails { RunError } {
+    let org_entries = section_entries(file, "org")?
     let logins: Vec<str> = []
-    for i in 0..org_entries.len() {
-        let login = org_entries[i].key.clone()
+    for entry in move org_entries {
+        let login = move entry.key
         if !muster.identity.valid_owner(login) {
             fail .InvalidOptions("$login is not a valid GitHub organization login in config.toml")
         }
-        for j in 0..logins.len() {
-            if logins[j].eq_ignore_ascii_case(login) {
+        for previous in logins {
+            if previous.eq_ignore_ascii_case(login) {
                 fail .InvalidOptions("duplicate org.$login table in config.toml")
             }
         }
-        if !(org_entries[i].value is .Table(_)) {
+        if !(entry.value is .Table(_)) {
             fail .InvalidOptions("org.$login must be a table in config.toml")
         }
-        logins.push(login)
+        logins.push(move login)
     }
-    if logins.is_empty() { fail .InvalidOptions(actionable.clone()) }
+    if logins.is_empty() {
+        fail .InvalidOptions("add an [org.example] table to ~/.config/muster/config.toml to sync configured organizations")
+    }
     logins
 }
 
-priv fn resolve_options(move flags: SyncOptions, org: bool,
+priv fn resolve_options(move command: Command,
     file: toml.Value) -> Options needs { std.sys.Env } fails { RunError } {
+    let (target, flags): (Target, SyncOptions) = match move command {
+        .User { options: f } => (.User(f.login.clone()), move f),
+        .Org { options: f } => (.Org(f.login.clone()), move f),
+    }
     let directory = resolve_dir(flags.dir, file)?
     let workers_raw = resolve_workers(flags.workers, file)?
     let verbose = resolve_verbose(toggle(flags.verbose, flags.no_verbose), file)?
     let .Some(workers) = WorkerCount.check(workers_raw) else { fail .InvalidOptions("workers must be positive") }
     if !muster.identity.valid_owner(flags.login) { fail .InvalidOptions("invalid GitHub login") }
-    let target: Target = if org { .Org(flags.login.clone()) } else { .User(flags.login.clone()) }
     let mode: Mode = if flags.clone_only { .CloneOnly } else if flags.force_update { .ForceUpdate } else { .Sync }
     if directory.is_empty() { fail .InvalidOptions("dir must not be empty") }
     let hooks = resolve_hooks(flags.post_clone, flags.post_update, flags.no_hooks, target, file)?
@@ -248,47 +234,31 @@ priv fn target_parts(target: Target) -> (str, str) {
 
 priv fn lookup_config_value(lookup: ConfigLookup,
     file: toml.Value) -> Option<ConfigHit> fails { RunError } {
-    let key = lookup.key.clone()
-    let section = lookup.section.clone()
-    let login = lookup.login.clone()
-    let .Table(top_entries) = file else { return .None }
-    if file.get(section) is .Some(section_table) {
-        let .Table(section_entries) = section_table else {
-            fail .InvalidOptions("$section must be a table in config.toml")
-        }
-        let matches: u64 = 0
-        let target_table: Option<toml.Value> = .None
-        for i in 0..section_entries.len() {
-            if section_entries[i].key.eq_ignore_ascii_case(login) {
-                matches += 1
-                if target_table.is_none() {
-                    target_table = .Some(section_entries[i].value.clone())
-                }
+    let section = lookup.section
+    let login = lookup.login
+    let entries = section_entries(file, section)?
+    let target_table: Option<toml.Value> = .None
+    for entry in move entries {
+        if entry.key.eq_ignore_ascii_case(login) {
+            if target_table.is_some() {
+                fail .InvalidOptions("duplicate $section.$login table in config.toml")
             }
-        }
-        if matches > 1 {
-            fail .InvalidOptions("duplicate $section.$login table in config.toml")
-        }
-        if target_table is .Some(table_value) {
-            let .Table(target_entries) = table_value else {
-                fail .InvalidOptions("$section.$login must be a table in config.toml")
-            }
-            for i in 0..target_entries.len() {
-                if target_entries[i].key == key {
-                    return .Some(ConfigHit {
-                        label: "$section.$login.$key",
-                        value: target_entries[i].value.clone(),
-                    })
-                }
-            }
+            target_table = .Some(move entry.value)
         }
     }
-    for i in 0..top_entries.len() {
-        if top_entries[i].key == key {
-            return .Some(ConfigHit { label: key.clone(), value: top_entries[i].value.clone() })
+    if target_table is .Some(table_value) {
+        if !(table_value is .Table(_)) {
+            fail .InvalidOptions("$section.$login must be a table in config.toml")
+        }
+        if table_value.get(lookup.key) is .Some(value) {
+            return .Some(ConfigHit {
+                label: "$section.$login.${lookup.key}",
+                value,
+            })
         }
     }
-    .None
+    let .Some(value) = file.get(lookup.key) else { return .None }
+    .Some(ConfigHit { label: lookup.key.clone(), value })
 }
 
 priv fn env_value(name: str) -> Option<str> needs { std.sys.Env } fails { RunError } {
