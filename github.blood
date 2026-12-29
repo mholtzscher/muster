@@ -17,23 +17,27 @@ priv struct GithubRow {
     priv is_private: Option<bool>,
 }
 
+priv enum GithubRoute { Rest(str), UserGraphql }
+
 priv struct GithubQuery {
     priv owner: str,
-    priv endpoint: str,
-    priv public_only: bool,
+    priv route: GithubRoute,
 }
+
+priv const GITHUB_USER_REPOS_QUERY: str = r"query($login: String!, $endCursor: String) { user(login:$login) { repositories(first:100, after:$endCursor, ownerAffiliations:[OWNER]) { nodes { owner { login } name defaultBranchRef { name } isArchived isFork visibility } pageInfo { hasNextPage endCursor } } } }"
+
+priv const GITHUB_USER_REPOS_JQ: str = "[.data.user.repositories.nodes[] | {owner,name,default_branch:.defaultBranchRef.name,archived:.isArchived,fork:.isFork,visibility:(.visibility|ascii_downcase)}] | @json"
 
 priv fn github_query(target: Target, login: str) -> GithubQuery {
     match target {
         .Org(org) => GithubQuery {
-            owner: org.clone(), endpoint: "/orgs/$org/repos?type=all", public_only: false,
+            owner: org.clone(), route: .Rest("/orgs/$org/repos?type=all"),
         },
         .User(user) => {
             let own = user.eq_ignore_ascii_case(login)
             GithubQuery {
                 owner: user.clone(),
-                endpoint: if own { "/user/repos?affiliation=owner" } else { "/users/$user/repos?type=owner" },
-                public_only: !own,
+                route: if own { .Rest("/user/repos?affiliation=owner") } else { .UserGraphql },
             }
         },
     }
@@ -63,10 +67,24 @@ priv fn same_visibility(a: Visibility, b: Visibility) -> bool {
     }
 }
 
-priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
-    let pages = std.json.decode<Vec<Vec<GithubRow>>>(text) catch {
+priv fn github_pages(query: GithubQuery, text: str) -> Vec<Vec<GithubRow>> fails { RunError } {
+    if query.route is .UserGraphql {
+        let pages: Vec<Vec<GithubRow>> = []
+        for line in text.lines() {
+            let page = std.json.decode<Vec<GithubRow>>(line) catch {
+                std.json.Bad { .. } => fail github_invalid("Malformed GitHub repository page")
+            }
+            pages.push(page)
+        }
+        return pages
+    }
+    std.json.decode<Vec<Vec<GithubRow>>>(text) catch {
         std.json.Bad { .. } => fail github_invalid("Malformed GitHub repository pages")
     }
+}
+
+priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
+    let pages = github_pages(query, text)?
     if pages.is_empty() { fail github_invalid("Missing GitHub repository page") }
     let repos: Vec<Repository> = []
     let seen: Map<str, u64> = Map.new()
@@ -83,7 +101,7 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
                 "internal" => .Internal,
                 _ => fail github_invalid("Unexpected GitHub repository visibility"),
             }
-            if query.public_only && !(visibility is .Public) {
+            if query.route is .UserGraphql && visibility is .Internal {
                 fail github_invalid("Unexpected GitHub repository visibility")
             }
             if row.is_private is .Some(flag) {
@@ -161,7 +179,15 @@ pub fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { R
         Diagnostic { tool, failure, detail } => fail .DiscoveryFailed(Diagnostic { tool, failure, detail })
     }
     let protocol = github_protocol(preference)?
-    let pages = checked_text(.Gh, ["api", "--paginate", "--slurp", "--hostname", "github.com", query.endpoint.clone()], ".") catch {
+    let args: Vec<str> = match query.route {
+        .Rest(endpoint) => ["api", "--paginate", "--slurp", "--hostname", "github.com", endpoint.clone()],
+        .UserGraphql => [
+            "api", "--hostname", "github.com", "graphql", "--paginate",
+            "-f", "login=${query.owner}", "-f", "query=${GITHUB_USER_REPOS_QUERY}",
+            "--jq", GITHUB_USER_REPOS_JQ,
+        ],
+    }
+    let pages = checked_text(.Gh, args, ".") catch {
         Diagnostic { tool, failure, detail } => fail .DiscoveryFailed(Diagnostic { tool, failure, detail })
     }
     Discovery { repositories: github_inventory(query, pages)?, protocol }

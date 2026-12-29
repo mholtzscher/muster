@@ -4,16 +4,23 @@ printf 'gh %s\n' "$*" >> "$HOME/calls"
 case " $* " in
     *" --version "*) echo 'gh version 2.80.0' ;;
     *" config "*) echo https ;;
-    *" api "*"/repos"*)
+    *" api "*"/repos"*|*" api "*" graphql "*)
         [ -z "${DELAY:-}" ] || "$SLEEP" "$DELAY"
         # Optional per-org pages ($HOME/pages.<login>); otherwise $HOME/pages.
         pages_path="$HOME/pages"
+        graphql=
         for a in "$@"; do
             case "$a" in
+                graphql) graphql=yes ;;
                 /orgs/*) login=${a#/orgs/}; login=${login%%/*}; if [ -f "$HOME/pages.$login" ]; then pages_path="$HOME/pages.$login"; fi ;;
             esac
         done
         IFS= read -r pages < "$pages_path"
+        # Unwrap the single fixture page for GraphQL.
+        if [ -n "$graphql" ]; then
+            pages=${pages#\[}
+            pages=${pages%\]}
+        fi
         case "${FAULT:-}" in
             signal) kill -TERM "$$" ;;
             exit)

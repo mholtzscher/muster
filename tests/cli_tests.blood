@@ -508,12 +508,10 @@ test "per-target filter config, CLI override, and clearing configured exclude li
         assert env_out.contains("Team · 3 of 5 repositories")
         assert entries("$home/work/env-clear/Team")? == ["api-client", "docs", "legacy"]
 
-        // `user team` is another user, so discovery allows public rows only.
-        setup_rows(home, ["docs", "legacy", "api-client", "fork-docs"], ["fork-docs"], [])?
-        std.sys.write_text("$config_dir/config.toml", "[user.team]\ninclude_archived = true\ninclude_forks = false\nvisibility = 'public'\ninclude = ['docs', 'legacy', 'fork-*']\nexclude = ['fork-*']\n")?
+        std.sys.write_text("$config_dir/config.toml", "[user.team]\ninclude_archived = true\ninclude_forks = false\nvisibility = 'public'\ninclude = ['docs', 'legacy', 'fork-*', 'secret-*']\nexclude = ['fork-*']\n")?
         let user_out = invoke(home, ["user", "team", "--dir", "user-dir"], "", 0)?
-        assert user_out.contains("Team · 2 of 4 repositories")
-        assert user_out.contains("2 filtered")
+        assert user_out.contains("Team · 2 of 5 repositories")
+        assert user_out.contains("3 filtered")
         assert entries("$home/work/user-dir/Team")? == ["docs", "legacy"]
     }
 }
@@ -1039,7 +1037,7 @@ test "no-arg syncs orgs then users, each group in file order, including empty ta
         assert std.sys.Fs.exists("$home/hook-ran")?
         let calls = std.sys.Fs.read_text("$home/calls")?
         assert ordered(calls, "/orgs/team/repos", "/orgs/empty/repos")
-        assert ordered(calls, "/orgs/empty/repos", "/users/team/repos")
+        assert ordered(calls, "/orgs/empty/repos", "login=team")
         let quiet = invoke(home, ["--no-verbose"], "MUSTER_VERBOSE=true", 0)?
         assert !words(quiet).contains("current docs")
         let loud = invoke(home, ["--verbose"], "MUSTER_VERBOSE=false", 0)?

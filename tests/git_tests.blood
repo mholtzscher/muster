@@ -152,9 +152,11 @@ priv fn Fixture.sync(f: Fixture, flags: Vec<str> = [], code: u8 = 0, extra: Vec<
         let first = std.json.encode(f.rows.slice(0, 1))
         std.sys.write_text("$h/first", "[$first]")?
         let rest = std.json.encode(f.rows.slice(1, f.rows.len()))
+        std.sys.write_text("$h/graphql-pages", "$first\n$rest\n")?
         "[$first,$rest]"
     } else {
         let rows = std.json.encode(f.rows)
+        std.sys.write_text("$h/graphql-pages", "$rows\n")?
         "[$rows]"
     }
     std.sys.write_text("$h/pages", pages)?
@@ -486,20 +488,28 @@ test "discovery" {
         f.sync()?
         for (owner, lower, kind, query, endpoint, proto) in [
             ("Tester", "tester", "user", "affiliation=owner", "user/repos", "ssh"),
-            ("Other", "other", "user", "type=owner", "users/other/repos", "https"),
+            ("Other", "other", "user", "login=other", "graphql", "https"),
             ("Acme", "acme", "org", "type=all", "orgs/acme/repos", "https"),
         ] {
             f.rows.clear()
             let fork = f.add("Fork", Options { owner: owner.clone(), fork: true })?
-            let second = f.add("Second", Options { owner: owner.clone(), private: owner != "Other" })?
+            let second = f.add("Second", Options { owner: owner.clone(), private: true })?
             let duplicate = f.rows[0].clone()
             f.rows.push(move duplicate)
             f.sync([], 0, [], [kind.clone(), lower.clone()], proto)?
+            assert f.log()?.split("clone ").len() == 3
+            assert std.sys.Fs.lstat("$second/.git")?.kind == .Dir
             let request = std.text.ascii_lower_str(read("${f.home}/request")?)
             assert request.contains(endpoint)
             assert request.contains(query)
-            assert f.log()?.split("clone ").len() == 3
-            assert std.sys.Fs.lstat("$second/.git")?.kind == .Dir
+            if endpoint == "graphql" {
+                for token in [
+                    "owneraffiliations:[owner]", r"after:$endcursor", "pageinfo { hasnextpage endcursor }",
+                    "defaultbranchref.name", "isarchived", "isfork", ".visibility|ascii_downcase", "@json",
+                ] {
+                    assert request.contains(token)
+                }
+            }
             let url = f.git(fork, ["config", "remote.origin.url"])?
             if proto == "ssh" {
                 assert url.starts_with("git@") || url.starts_with("ssh://")
