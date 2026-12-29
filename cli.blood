@@ -98,39 +98,32 @@ priv fn parse_args(args: [std.bytes.Bytes]) -> Parsed needs { std.sys.Env, std.s
 
 priv fn parse_bare(root: RootOptions) -> Vec<Options> needs { std.sys.Env, std.sys.Fs } fails { RunError } {
     let file = read_config_file()?
-    let targets: Vec<Target> = []
+    let resolved: Vec<Options> = []
     for section in ["org", "user"] {
         let entries = section_entries(file, section)?
-        for entry in move entries {
-            let login = move entry.key
+        for i in 0..entries.len() {
+            let login = entries[i].key.clone()
             if !muster.identity.valid_owner(login) {
                 let kind = if section == "org" { "organization" } else { "user" }
                 fail .InvalidOptions("$login is not a valid GitHub $kind login in config.toml")
             }
-            for previous in targets {
-                let (previous_section, previous_login) = target_parts(previous)
-                if previous_section == section && previous_login.eq_ignore_ascii_case(login) {
-                    fail .InvalidOptions("duplicate $section.$login table in config.toml")
-                }
-            }
-            if !(entry.value is .Table(_)) {
+            if !(entries[i].value is .Table(_)) {
                 fail .InvalidOptions("$section.$login must be a table in config.toml")
             }
-            if section == "org" {
-                targets.push(.Org(login))
-            } else {
-                targets.push(.User(login))
+            // Reject later case-equal keys first: resolving rescans the section and would blame this spelling.
+            for j in i + 1..entries.len() {
+                if entries[j].key.eq_ignore_ascii_case(login) {
+                    let later = entries[j].key.clone()
+                    fail .InvalidOptions("duplicate $section.$later table in config.toml")
+                }
             }
+            let target: Target = if section == "org" { .Org(login.clone()) } else { .User(login.clone()) }
+            resolved.push(resolve_options(move target,
+                SyncOptions { login, verbose: root.verbose, no_verbose: root.no_verbose }, file)?)
         }
     }
-    if targets.is_empty() {
+    if resolved.is_empty() {
         fail .InvalidOptions("add an [org.example] or [user.octocat] table to ~/.config/muster/config.toml to sync configured targets")
-    }
-    let resolved: Vec<Options> = []
-    for target in move targets {
-        let (_, login) = target_parts(target)
-        resolved.push(resolve_options(move target,
-            SyncOptions { login, verbose: root.verbose, no_verbose: root.no_verbose }, file)?)
     }
     resolved
 }
