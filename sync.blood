@@ -22,7 +22,7 @@ pub fn sync(options: Options) -> Report
     let repo_summary = if filtered.excluded > 0 { "$matched_count of $discovered $repos" } else { "$discovered $repos" }
     let count: u64 = options.workers
     let workers = if count == 1 { "worker" } else { "workers" }
-    stdout("$owner · $repo_summary · $count $workers\n\n")?
+    stdout("$owner · $repo_summary · $count $workers\n")?
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, matched, options, progress, color)?

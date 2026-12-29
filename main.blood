@@ -28,7 +28,10 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
         .Sync(options) => sync_and_report(options)?,
         .Bare(targets) => {
             let status: u8 = 0
+            let first = true
             for options in move targets {
+                if !first { stdout("\n")? }
+                first = false
                 match (try sync_and_report(options)) {
                     .Ok(code) => {
                         if code > status { status = code }
