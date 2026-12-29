@@ -6,7 +6,14 @@ case " $* " in
     *" config "*) echo https ;;
     *" api "*"/repos"*)
         [ -z "${DELAY:-}" ] || "$SLEEP" "$DELAY"
-        IFS= read -r pages < "$HOME/pages"
+        # Optional per-org pages ($HOME/pages.<login>); otherwise $HOME/pages.
+        pages_path="$HOME/pages"
+        for a in "$@"; do
+            case "$a" in
+                /orgs/*) login=${a#/orgs/}; login=${login%%/*}; if [ -f "$HOME/pages.$login" ]; then pages_path="$HOME/pages.$login"; fi ;;
+            esac
+        done
+        IFS= read -r pages < "$pages_path"
         case "${FAULT:-}" in
             signal) kill -TERM "$$" ;;
             exit)

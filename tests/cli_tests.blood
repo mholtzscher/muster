@@ -260,7 +260,7 @@ test "invalid arguments precede discovery" {
         let root = "$home/work"
         setup(home, ["docs"])?
         std.sys.Fs.make_dir_all("$root/�")?
-        let cases: Vec<Vec<str>> = [[], ["org"], ["user", ""], ["other", "team"], ["org", "../bad"],
+        let cases: Vec<Vec<str>> = [["org"], ["user", ""], ["other", "team"], ["org", "../bad"],
             ["user", "a/b"], ["org", "a\nb"], ["org", ".."], ["org", "team", "--dir", ""],
             ["org", "team", "--clone-only", "--force-update"]]
         for flag in ["--dir", "--workers", "--yes", "--update", "--no-update", "--bogus"] {
@@ -957,6 +957,87 @@ test "hooks do not run for archived or blocked repositories" {
             assert !std.sys.Fs.exists("$home/$name")?
         }
         assert git_head(home, "$home/work/Team/docs")? == local_commit
+    }
+}
+
+test "no-arg syncs configured orgs in TOML order, including empty tables, ignoring users" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs", "extra"])?
+        std.sys.write_text("$home/pages.empty", "[[]]\n")?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\npost_clone = 'printf ran > $home/hook-ran'\n\n[org.team]\ninclude = ['docs']\n\n[org.empty]\n\n[user.ghost]\nvisibility = 'private'\n")?
+        let out = invoke(home, [], "", 0)?
+        assert out.contains("Team · 1 of 2 repositories")
+        assert entries("$home/work/shared/Team")? == ["docs"]
+        assert entries("$home/work/shared")? == ["Team"]
+        assert std.sys.Fs.exists("$home/hook-ran")?
+        let calls = std.sys.Fs.read_text("$home/calls")?
+        assert ordered(calls, "/orgs/team/repos", "/orgs/empty/repos")
+        assert !calls.contains("ghost")
+    }
+}
+
+test "no-arg without configured orgs or with an invalid org table fails before discovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        setup(home, ["docs"])?
+        let (out, err) = invoke_both(home, [], [], 2)?
+        assert out.is_empty()
+        assert err.contains("[org.example]")
+        assert !std.sys.Fs.exists("$home/calls")?
+
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$config_dir/config.toml", "[org.team]\n\n[org.broken]\nvisibility = 'hidden'\n")?
+        let _ = invoke(home, [], "", 2)?
+        assert !std.sys.Fs.exists("$home/calls")?
+        assert entries("$home/work")?.is_empty()
+    }
+}
+
+test "no-arg continues after one org fails and reports the highest status" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$home/pages.broken", "not json\n")?
+        std.sys.write_text("$config_dir/config.toml", "[org.broken]\n\n[org.team]\npost_clone = 'printf boom >&2; exit 7'\n")?
+        let (out, err) = invoke_both(home, [], [], 2)?
+        assert out.contains("1 cloned")
+        assert err.contains("broken")
+        assert err.contains("boom")
+        assert entries("$home/work/Team")? == ["docs"]
+        let calls = std.sys.Fs.read_text("$home/calls")?
+        assert ordered(calls, "/orgs/broken/repos", "/orgs/team/repos")
+    }
+}
+
+test "no-arg continues after a hook failure and reports status 1" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        std.sys.write_text("$home/pages.empty", "[[]]\n")?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$config_dir/config.toml", "[org.team]\npost_clone = 'printf boom >&2; exit 7'\n\n[org.empty]\n")?
+        let (out, err) = invoke_both(home, [], [], 1)?
+        assert out.contains("1 cloned")
+        assert out.contains("1 hook failed")
+        assert err.contains("boom")
+        assert entries("$home/work/Team")? == ["docs"]
+        let calls = std.sys.Fs.read_text("$home/calls")?
+        assert ordered(calls, "/orgs/team/repos", "/orgs/empty/repos")
     }
 }
 

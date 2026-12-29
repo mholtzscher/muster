@@ -1,6 +1,6 @@
 namespace muster
 
-/// Sync GitHub repositories. --force-update can remove local commits from a branch without prompting.
+/// Sync GitHub repositories. --force-update can remove local commits from a branch without prompting. With no arguments, sync every [org.<login>] table in ~/.config/muster/config.toml.
 @derive(cli.Command)
 @cli.Command(name: "muster", version: "0.7.0") // x-release-please-version
 priv enum Command {
@@ -66,6 +66,66 @@ priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.F
         .Org { options: f } => (move f, true),
     }
     let file = read_config_file()?
+    resolve_options(move flags, org, file)?
+}
+
+priv fn parse_bare() -> Vec<Options> needs { std.sys.Env, std.sys.Fs } fails { RunError } {
+    let file = read_config_file()?
+    let logins = configured_org_logins(file)?
+    let targets: Vec<Options> = []
+    for login in logins {
+        let flags = SyncOptions {
+            login: login.clone(),
+            dir: .None,
+            workers: .None,
+            verbose: false,
+            no_verbose: false,
+            include_archived: false,
+            no_include_archived: false,
+            include_forks: false,
+            no_include_forks: false,
+            visibility: .None,
+            include: [],
+            exclude: [],
+            clone_only: false,
+            force_update: false,
+            post_clone: .None,
+            post_update: .None,
+            no_hooks: false,
+        }
+        targets.push(resolve_options(move flags, true, file)?)
+    }
+    targets
+}
+
+priv fn configured_org_logins(file: toml.Value) -> Vec<str> fails { RunError } {
+    let actionable = "add an [org.example] table to ~/.config/muster/config.toml to sync configured organizations"
+    let .Some(org_table) = file.get("org") else { fail .InvalidOptions(actionable.clone()) }
+    let .Table(org_entries) = org_table else {
+        fail .InvalidOptions("org must be a table in config.toml")
+    }
+    let logins: Vec<str> = []
+    for i in 0..org_entries.len() {
+        let login = org_entries[i].key.clone()
+        if !muster.identity.valid_owner(login) {
+            fail .InvalidOptions("$login is not a valid GitHub organization login in config.toml")
+        }
+        for j in 0..logins.len() {
+            if logins[j].eq_ignore_ascii_case(login) {
+                fail .InvalidOptions("duplicate org.$login table in config.toml")
+            }
+        }
+        if !(org_entries[i].value is .Table(_)) {
+            fail .InvalidOptions("org.$login must be a table in config.toml")
+        }
+        logins.push(login)
+    }
+    if logins.is_empty() { fail .InvalidOptions(actionable.clone()) }
+    logins
+}
+
+priv fn resolve_options(move flags: SyncOptions, org: bool,
+    file: toml.Value) -> Options needs { std.sys.Env } fails { RunError } {
     let directory = resolve_dir(flags.dir, file)?
     let workers_raw = resolve_workers(flags.workers, file)?
     let verbose = resolve_verbose(toggle(flags.verbose, flags.no_verbose), file)?
@@ -192,13 +252,7 @@ priv fn lookup_config_value(lookup: ConfigLookup,
     let section = lookup.section.clone()
     let login = lookup.login.clone()
     let .Table(top_entries) = file else { return .None }
-    let section_value: Option<toml.Value> = .None
-    for i in 0..top_entries.len() {
-        if top_entries[i].key == section && section_value.is_none() {
-            section_value = .Some(top_entries[i].value.clone())
-        }
-    }
-    if section_value is .Some(section_table) {
+    if file.get(section) is .Some(section_table) {
         let .Table(section_entries) = section_table else {
             fail .InvalidOptions("$section must be a table in config.toml")
         }

@@ -66,7 +66,6 @@ test "invalid logins fail option validation" {
 }
 
 test "malformed arguments return usage code 2" {
-    assert usage_error(argv([]))?
     assert usage_error(argv(["org"]))?
     assert usage_error(argv(["team", "x"]))?
     for flag in ["--update", "--no-update", "--yes", "--unknown", "--dir", "--workers"] {
@@ -90,26 +89,26 @@ test "malformed arguments return usage code 2" {
     assert usage_error(args)?
 }
 
-priv fn help_warns(words: Vec<str>) -> bool {
+priv fn help_text(words: Vec<str>) -> str fails { RunError } {
     try {
         let _ = parse_isolated(argv(words))?
-        false
+        ""
     } catch {
-        cli.Usage { code, message, .. } => code == 0 && message.contains("--force-update") &&
-            message.contains("without prompting"),
-        RunError.InvalidOptions(_) => false,
-        RunError.MissingTool(_) => false,
-        RunError.AuthenticationFailed(_) => false,
-        RunError.DiscoveryFailed(_) => false,
-        RunError.InvalidDestination(_) => false,
-        RunError.OutputFailed(_) => false,
+        cli.Usage { code, message, .. } => if code == 0 { message.clone() } else { "" },
+        _ => ?,
     }
 }
 
-test "root and subcommand help warn about force" {
-    assert help_warns(["--help"])
-    assert help_warns(["org", "--help"])
-    assert help_warns(["user", "--help"])
+priv fn help_warns(text: str) -> bool {
+    text.contains("--force-update") && text.contains("without prompting")
+}
+
+test "help explains configured orgs and warns about force" {
+    let root = help_text(["--help"])?
+    assert root.contains("With no arguments") && root.contains("[org.<login>]")
+    assert help_warns(root)
+    assert help_warns(help_text(["org", "--help"])?)
+    assert help_warns(help_text(["user", "--help"])?)
 }
 
 test "preserve status and omit unsafe output" {
