@@ -5,6 +5,7 @@ case "$1" in
     auth) [ "$2" = status ] && [ "$FAULT" != auth ] ;;
     api)
         [ "$FAULT" != auth ] || exit 4
+        out="$HOME/pages"
         for arg do
             case "${arg#/}" in
                 user|user\?*)
@@ -13,17 +14,23 @@ case "$1" in
                         *) echo '{"login":"Tester"}' ;;
                     esac
                     exit 0 ;;
-                orgs/*|users/*|user/*) inventory=yes ;;
+                orgs/*|user/*) inventory=yes ;;
+                graphql) graphql=yes; out="$HOME/graphql-pages" ;;
                 --paginate) paginate=yes ;;
                 --slurp) slurp=yes ;;
+                --jq|--jq=*) jq=yes ;;
             esac
         done
-        [ "$inventory$paginate$slurp" = yesyesyes ] || exit 1
+        if [ "$graphql" = yes ]; then
+            [ "$paginate" = yes ] && [ "$jq" = yes ] && [ -z "$slurp" ] || exit 1
+        else
+            [ "$inventory$paginate$slurp" = yesyesyes ] || exit 1
+        fi
         echo "$*" > "$HOME/request"
         case "$FAULT" in
             page) cat "$HOME/first"; exit 1 ;;
             json) echo '[' ;;
-            *) cat "$HOME/pages" ;;
+            *) cat "$out" ;;
         esac ;;
     *) exit 1 ;;
 esac
