@@ -128,6 +128,27 @@ test "ref changes before prepare block without changing the checkout" {
     }
 }
 
+test "late duplicate main worktree blocks transaction" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let path = tmp.join("checkout")?
+        std.sys.Fs.make_dir_all(path)?
+        let repo = update_fixture(path)?
+        let plan = update_fixture_plan(path)?
+        let duplicate = tmp.join("duplicate")?
+        update_git(repo.path, ["worktree", "add", "--force", duplicate.clone(), "main"])?
+        assert !update_transaction(repo, plan, .None)?
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
+        assert update_git(repo.path, ["rev-parse", "refs/heads/main"])? == plan.current_commit.value
+        assert update_git(repo.path, ["rev-parse", "refs/remotes/origin/main"])? == plan.target_commit.value
+        assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?
+        assert update_git(duplicate, ["rev-parse", "HEAD"])? == plan.current_commit.value
+        assert !std.sys.Fs.exists("$path/leaf")?
+        assert !std.sys.Fs.exists("$path/.git/refs/heads/main.lock")?
+    }
+}
+
 test "late branch lock prevents checkout and index changes" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

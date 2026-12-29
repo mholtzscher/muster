@@ -156,6 +156,8 @@ priv fn blocked_text(reason: BlockReason) -> str {
             .OriginMissing => "missing origin",
             .OriginMismatch => "origin mismatch",
             .UnsafePath => "unsafe path",
+            .InvalidWorktreeMetadata => "unverifiable linked worktree metadata; inspect .git/worktrees",
+            .BranchCheckedOutElsewhere(branch) => "${visible_branch(branch)} is checked out in another worktree",
         },
         .DirtyWorkingTree => "uncommitted changes",
         .DetachedHead => "detached HEAD",
