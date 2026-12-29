@@ -10,6 +10,13 @@ priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     args
 }
 
+priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
+    match parse_args(args)? {
+        .Sync(options) => options,
+        .Config(_) => fail .InvalidOptions("expected sync arguments"),
+    }
+}
+
 priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
     provide { std.sys.MemFs, std.sys.Env.Test } { parse(args)? }
 }

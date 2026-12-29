@@ -38,6 +38,20 @@ Run `./muster org --help` or `./muster user --help` for all options.
 
 ## Configuration
 
+```sh
+./muster config --init  # Create a starter config.toml if missing.
+./muster config         # Print the saved file unchanged.
+```
+
+`./muster config` shows the file contents, including comments and
+invalid TOML, and does not show resolved overrides. If the file is
+missing, Muster suggests `--init`. `--init` creates parent directories,
+writes starter defaults with commented examples, and prints the location.
+It never overwrites an existing file. It exits with status `2` instead.
+Neither form syncs repositories or calls GitHub tools. To run `./muster`
+with no arguments, uncomment `[org.anomalyco]` and replace `anomalyco`
+in the table name with your organization's login.
+
 For `dir`, `workers`, and `verbose`, Muster uses the first value it
 finds in this order:
 
