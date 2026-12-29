@@ -17,36 +17,34 @@ if [ "$WATCH" = 1 ]; then
         fi ;;
     esac
 fi
-# Overlap barrier for concurrent resets: hold each reset transaction open
-# until $BARRIER resets are inside it, recording the peak marker count in
-# $HOME/peak. No sleeps: a peer worker arriving is the release event, and a
-# serial coordinator never arrives (the test harness timeout fails it).
+# Overlap barrier for concurrent resets. entered-<repo> is a stable latch
+# (never removed), so a peer releasing cannot make a waiter miss it; the
+# bounded poll fails distinctly instead of hanging. The peak live-marker
+# count sampled at entry (under lock) records the concurrency bound.
 if [ -n "$BARRIER" ]; then
     case " $* " in
       *" update-ref --stdin "*)
-        marker="$HOME/barrier-${PWD##*/}"
-        mkdir "$marker" 2>/dev/null
-        mkdir "$HOME/entered-${PWD##*/}" 2>/dev/null
-        while ! mkdir "$HOME/.barrier-lock" 2>/dev/null; do :; done
-        n=0
-        for d in "$HOME"/barrier-*; do if [ -d "$d" ]; then n=$((n + 1)); fi; done
-        p=0
-        if [ -f "$HOME/peak" ]; then p=$(cat "$HOME/peak"); fi
+        name="${PWD##*/}"
+        mkdir "$HOME/barrier-$name" "$HOME/entered-$name" 2>/dev/null
+        i=0
+        while ! mkdir "$HOME/.barrier-lock" 2>/dev/null; do
+            i=$((i + 1))
+            if [ "$i" -ge 500 ]; then printf '%s\n' "$name (lock)" > "$HOME/barrier-timeout"; exit 9; fi
+            sleep 0.01
+        done
+        n=0; for d in "$HOME"/barrier-*; do if [ -d "$d" ]; then n=$((n + 1)); fi; done
+        p=0; if [ -f "$HOME/peak" ]; then p=$(cat "$HOME/peak"); fi
         if [ "$n" -gt "$p" ]; then printf '%s' "$n" > "$HOME/peak"; fi
         rmdir "$HOME/.barrier-lock"
+        i=0
         while :; do
-            n=0
-            entered=0
-            for d in "$HOME"/barrier-*; do if [ -d "$d" ]; then n=$((n + 1)); fi; done
-            for d in "$HOME"/entered-*; do if [ -d "$d" ]; then entered=$((entered + 1)); fi; done
-            if [ "$n" -ge "$BARRIER" ]; then break; fi
-            # The last reset(s) may have no peer left to overlap with.
-            if [ -n "$BARRIER_TOTAL" ] && [ "$entered" -ge "$BARRIER_TOTAL" ]; then break; fi
+            entered=0; for d in "$HOME"/entered-*; do if [ -d "$d" ]; then entered=$((entered + 1)); fi; done
+            if [ "$entered" -ge "$BARRIER" ]; then break; fi
+            i=$((i + 1))
+            if [ "$i" -ge 500 ]; then printf '%s\n' "$name" > "$HOME/barrier-timeout"; exit 9; fi
+            sleep 0.01
         done
-        "$REAL" "$@"
-        s=$?
-        rmdir "$marker" 2>/dev/null
-        exit "$s" ;;
+        "$REAL" "$@"; s=$?; rmdir "$HOME/barrier-$name" 2>/dev/null; exit "$s" ;;
     esac
 fi
 case " $* " in

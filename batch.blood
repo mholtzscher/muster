@@ -11,8 +11,13 @@ priv struct Pending {
 }
 
 priv enum WorkerEvent {
-    Started { index: u64, start_ns: u64 },
+    Started { index: u64, start_ns: u64, name: str },
     Finished { index: u64, job: JobResult },
+}
+
+priv enum Work {
+    Repo { repo: Repository, protocol: Protocol },
+    Reset(Pending),
 }
 
 priv struct ActiveRepo {
@@ -23,7 +28,20 @@ priv struct ActiveRepo {
 
 priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, progress: bool, color: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
-    let total = inventory.repositories.len()
+    let protocol = inventory.protocol
+    let items: Vec<Work> = []
+    for repo in inventory.repositories {
+        items.push(.Repo { repo: repo.clone(), protocol })
+    }
+    coordinate(mut batch, items, options, progress, color)?
+}
+
+// Bounded sliding window shared by both phases. Workers only send events;
+// the coordinator owns progress rendering and all result output. On an
+// output failure it schedules nothing new, then joins every started worker.
+priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, progress: bool, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
+    let total = items.len()
     if total == 0 { return }
     let max_workers: u64 = options.workers
     let limit = std.num.min(total, max_workers)
@@ -38,16 +56,22 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, pro
             while next < total && next - checked < limit {
                 let index = next
                 let task = fork {
-                    if progress {
-                        let _ = channel.send(.Started { index, start_ns: std.sys.Clock.now() })
+                    let job = match items[index].clone() {
+                        .Repo { repo, protocol } => {
+                            if progress {
+                                let name = repo.id.name().to_owned()
+                                let _ = channel.send(.Started { index, start_ns: std.sys.Clock.now(), name })
+                            }
+                            process_repo(repo, options, protocol)
+                        },
+                        .Reset(pending) => JobResult.Complete(reset_repo(move pending, options.hooks)),
                     }
-                    let job = process_repo(inventory.repositories[index], options, inventory.protocol)
                     let _ = channel.send(.Finished { index, job })
                 }
                 handles.push_linear(move task)
                 next += 1
             }
-            let received = try receive(mut batch, channel, options, checked, inventory, mut active, color)
+            let received = try receive(mut batch, channel, checked, total, mut active, options.verbose, color)
             if received is .Err(err) {
                 error = .Some(err)
                 break
@@ -60,14 +84,13 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, pro
     if error is .Some(err) { fail err }
 }
 
-priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, options: Options,
-    checked: u64, inventory: Discovery, mut active: Vec<ActiveRepo>, color: bool)
+priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
+    checked: u64, total: u64, mut active: Vec<ActiveRepo>, verbose: bool, color: bool)
     needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     loop {
-        let item = wait_for_check(channel, checked, inventory.repositories.len(), active)?
+        let item = wait_for_check(channel, checked, total, active)?
         match item {
-            .Started { index, start_ns } => {
-                let name = inventory.repositories[index].id.name().to_owned()
+            .Started { index, start_ns, name } => {
                 active.push(ActiveRepo { index, start_ns, name })
                 // Concurrent sends can arrive out of timestamp order.
                 active.sort_by_key { repo => repo.start_ns }
@@ -75,7 +98,7 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>, option
             .Finished { index, job } => {
                 active.retain { repo => repo.index != index }
                 match job {
-                    .Complete(result) => record(mut batch, move result, options.verbose, color)?,
+                    .Complete(result) => record(mut batch, move result, verbose, color)?,
                     .PendingReset { repo, plan } => batch.resets.push(Pending { repo, plan }),
                 }
                 return
@@ -99,12 +122,7 @@ priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: 
 }
 
 
-priv enum ResetEvent {
-    Finished(RepoResult),
-}
-
-// One reset, including its revalidation under lock and hook. Workers never
-// write output; the coordinator records each result as it arrives.
+// One reset, including its revalidation under lock and hook.
 priv fn reset_repo(move pending: Pending, hooks: Hooks) -> RepoResult
     needs { std.sys.Fs, std.sys.Process } {
     let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
@@ -126,17 +144,8 @@ priv fn reset_repo(move pending: Pending, hooks: Hooks) -> RepoResult
     RepoResult { id: pending.repo.id().to_owned(), outcome }
 }
 
-priv fn receive_reset(mut batch: Batch, channel: std.sync.Channel<ResetEvent>, verbose: bool, color: bool)
-    needs { std.sys.Stdio } fails { RunError } {
-    let event = channel.recv() catch {
-        std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
-    }
-    let .Finished(result) = move event
-    record(mut batch, move result, verbose, color)?
-}
-
-priv fn apply_resets(mut batch: Batch, hooks: Hooks, workers: WorkerCount, verbose: bool, color: bool)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { RunError } {
+priv fn apply_resets(mut batch: Batch, options: Options, color: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let count = batch.resets.len()
     if count == 0 { return }
     let noun = if count == 1 { "repository" } else { "repositories" }
@@ -147,37 +156,13 @@ priv fn apply_resets(mut batch: Batch, hooks: Hooks, workers: WorkerCount, verbo
     // The complete preview must reach stderr before any reset worker starts.
     write_reset_list(list)?
     let resets = std.mem.replace(mut batch.resets, [])
-    let total = resets.len()
-    let max_workers: u64 = workers
-    let limit = std.num.min(total, max_workers)
-    // One Finished event per worker, so every started worker can report even
-    // if the coordinator stops receiving after an output failure.
-    let channel = std.sync.Channel.new<ResetEvent>(limit)
-    let error: Option<RunError> = .None
-    scope {
-        let handles = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let next: u64 = 0
-        for checked in 0..total {
-            while next < total && next - checked < limit {
-                let index = next
-                let task = fork {
-                    let result = reset_repo(move resets[index].clone(), hooks)
-                    let _ = channel.send(.Finished(move result))
-                }
-                handles.push_linear(move task)
-                next += 1
-            }
-            let received = try receive_reset(mut batch, channel, verbose, color)
-            if received is .Err(err) {
-                error = .Some(err)
-                break
-            }
-        }
-        for task in move handles { std.tasks.Task.join_ok(move task) }
+    let items: Vec<Work> = []
+    for pending in move resets {
+        items.push(.Reset(move pending))
     }
-    std.sync.Channel.close(channel)
-    std.sync.Channel.release(move channel)
-    if error is .Some(err) { fail err }
+    // Reset workers send no Started events, so the coordinator never renders
+    // progress for this phase.
+    coordinate(mut batch, items, options, false, color)?
 }
 
 priv fn write_reset_list(bytes: [u8]) -> ()
