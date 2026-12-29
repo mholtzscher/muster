@@ -237,6 +237,20 @@ priv fn Fixture.states(f: Fixture, paths: Vec<str>) -> Vec<Vec<str>>
     move states
 }
 
+priv fn Fixture.worktree_state(f: Fixture, path: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let state: Vec<str> = [f.head(path)?, f.git(path, ["status", "--porcelain"])?, read("$path/tracked")?]
+    if std.sys.Fs.exists("$path/scratch")? {
+        state.push(read("$path/scratch")?)
+    }
+    move state
+}
+
+priv fn Fixture.assert_worktree(f: Fixture, path: str, before: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    assert f.worktree_state(path)? == before
+}
+
 priv fn Fixture.matches(f: Fixture, text: str, pattern: str, expected: bool = true)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     std.sys.write_text("${f.home}/output", text)?
@@ -787,5 +801,136 @@ test "collisions" {
                 assert read("$safe/$name")? == "keep"
             }
         }
+    }
+}
+
+test "linked worktrees fast-forward and force reset" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let primary = f.add("linked")?
+        f.sync()?
+        let feature = "${f.home}/linked-feature"
+        let detached = "${f.home}/linked-detached"
+        let second = "${f.home}/second-feature"
+        f.git(primary, ["worktree", "add", "-b", "work", feature.clone()])?
+        f.git(primary, ["worktree", "add", "--detach", detached.clone(), "HEAD"])?
+        f.git(primary, ["worktree", "add", "--force", second.clone(), "work"])?
+        write("$feature/tracked", "mine")?
+        write("$feature/scratch", "keep")?
+        let feature_state = f.worktree_state(feature)?
+        let detached_state = f.worktree_state(detached)?
+        let second_state = f.worktree_state(second)?
+        let tip = f.commit(f.seed, "advance", "remote")?
+        f.publish("linked")?
+        f.sync()?
+        assert f.head(primary)? == tip
+        assert read("$primary/tracked")? == "remote"
+        f.assert_worktree(feature, feature_state)?
+        f.assert_worktree(detached, detached_state)?
+        f.assert_worktree(second, second_state)?
+        f.commit(primary, "local", "local")?
+        let newer = f.commit(f.seed, "advance again", "newer")?
+        f.publish("linked")?
+        f.sync(["--force-update"])?
+        assert f.head(primary)? == newer
+        assert read("$primary/tracked")? == "newer"
+        f.assert_worktree(feature, feature_state)?
+        f.assert_worktree(detached, detached_state)?
+        f.assert_worktree(second, second_state)?
+    }
+}
+
+test "duplicate main worktree" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let primary = f.add("duplicate")?
+        f.sync()?
+        let duplicate = "${f.home}/duplicate-main"
+        f.git(primary, ["worktree", "add", "--force", duplicate.clone(), "main"])?
+        let tip = f.commit(f.seed, "advance", "remote")?
+        f.publish("duplicate")?
+        let before = f.state(primary)?
+        let refs = f.git(primary, ["show-ref"])?
+        let duplicate_state = f.worktree_state(duplicate)?
+        for force in [false, true] {
+            let flags: Vec<str> = if force { ["--force-update"] } else { [] }
+            let out = f.sync(flags, 1)?
+            f.matches(out, "blocked[[:space:]]+duplicate([^[:alnum:]_]|$)")?
+            f.matches(out, "main is checked out in another worktree")?
+            assert f.state(primary)? == before
+            assert f.git(primary, ["show-ref"])? == refs
+            f.assert_worktree(duplicate, duplicate_state)?
+        }
+        assert f.head(primary)? != tip
+    }
+}
+
+test "invalid worktree metadata" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let names = ["malformed", "symlink", "corrupt", "badhead"]
+        let paths: Vec<str> = []
+        for name in names {
+            paths.push(f.add(name)?)
+        }
+        f.sync()?
+        let siblings: Vec<str> = []
+        for i in 0..names.len() {
+            let sibling = "${f.home}/${names[i]}-feature"
+            siblings.push(sibling.clone())
+            f.git(paths[i], ["worktree", "add", "-b", "work", sibling])?
+        }
+        let before = f.states(paths)?
+        write("${paths[0]}/.git/worktrees/malformed-feature/gitdir", "/bogus\n")?
+        f.os("mv", ["${paths[1]}/.git/worktrees", "symlink-meta"])?
+        f.os("ln", ["-s", "${f.home}/symlink-meta", "${paths[1]}/.git/worktrees"])?
+        write("${siblings[2]}/.git", "bogus\n")?
+        write("${paths[3]}/.git/worktrees/badhead-feature/HEAD", "bogus\n")?
+        f.commit(f.seed, "advance", "remote")?
+        for i in 0..names.len() {
+            f.publish(names[i])?
+        }
+        for force in [false, true] {
+            let flags: Vec<str> = if force { ["--force-update"] } else { [] }
+            let out = f.sync(flags, 1)?
+            for i in 0..names.len() {
+                f.matches(out, "blocked[[:space:]]+${names[i]}([^[:alnum:]_]|$)")?
+            }
+            f.matches(out, "unverifiable linked worktree metadata; inspect .git/worktrees")?
+            assert f.states(paths)? == before
+            for i in 0..siblings.len() {
+                assert read("${siblings[i]}/tracked")? == "base"
+            }
+        }
+    }
+}
+
+test "empty and relative worktree metadata" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let hollow = f.add("hollow")?
+        let relative = f.add("relative")?
+        f.sync()?
+        std.sys.Fs.make_dir_all("$hollow/.git/worktrees")?
+        let sibling = "${f.home}/relative-feature"
+        f.git(relative, ["-c", "worktree.useRelativePaths=true", "worktree", "add", "-b", "work", sibling.clone()])?
+        let sibling_state = f.worktree_state(sibling)?
+        let tip = f.commit(f.seed, "advance", "remote")?
+        f.publish("hollow")?
+        f.publish("relative")?
+        f.sync()?
+        assert f.head(hollow)? == tip
+        assert f.head(relative)? == tip
+        assert read("$hollow/tracked")? == "remote"
+        assert read("$relative/tracked")? == "remote"
+        f.assert_worktree(sibling, sibling_state)?
     }
 }
