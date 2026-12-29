@@ -122,7 +122,14 @@ priv fn resolve_dir(cli_value: Option<str>, file: toml.Value) -> str
     let .Str(v) = raw else {
         fail .InvalidOptions("dir must be a string in config.toml")
     }
-    v
+    expand_config_dir(v)
+}
+
+priv fn expand_config_dir(value: str) -> str needs { std.sys.Env } {
+    if value != "~" && !value.starts_with("~/") { return value.clone() }
+    let .Some(home) = std.sys.Env.var("HOME") else { return value.clone() }
+    if home.is_empty() { return value.clone() }
+    "$home${value[1..value.len()]}"
 }
 
 priv fn resolve_workers(cli_value: Option<u64>, file: toml.Value) -> u64
