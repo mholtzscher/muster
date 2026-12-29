@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/mholtzscher/muster/compare/v0.9.0...v0.9.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **github:** discover private repositories shared by other users ([#38](https://github.com/mholtzscher/muster/issues/38)) ([eed3c44](https://github.com/mholtzscher/muster/commit/eed3c440b1a623ee362ba7dfcfb6880c09e29249))
+
 ## [0.9.0](https://github.com/mholtzscher/muster/compare/v0.8.0...v0.9.0) (2026-12-29)
 
 
