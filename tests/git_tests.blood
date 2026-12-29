@@ -379,6 +379,37 @@ test "reset order" {
     }
 }
 
+test "concurrent resets overlap within the worker bound" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
+        defer std.r#test.TempDir.close(move tmp) ?? ()
+        let f = setup(tmp.path())?
+        let names = ["alpha", "beta", "gamma"]
+        let paths: Vec<str> = []
+        for name in names {
+            paths.push(f.add(name)?)
+        }
+        f.sync()?
+        let target = f.head(f.seed)?
+        let old: Vec<str> = []
+        for path in paths {
+            f.commit(path, "local", "local")?
+            old.push(f.head(path)?)
+        }
+        // BARRIER holds each reset transaction open until a peer reset is
+        // inside its own, so finishing proves overlap; peak proves the bound.
+        f.sync(["--force-update", "--workers", "2"], 0, ["WATCH=1", "BARRIER=2"])?
+        let preview = read("${f.home}/first-mutation/preview")?
+        for i in 0..3 {
+            let name = names[i]
+            f.matches(preview, "^[[:space:]]*$name[[:space:]]+main[[:space:]]+${old[i][0..7]}[a-f0-9]*[[:space:]]+->[[:space:]]+${target[0..7]}[a-f0-9]*[[:space:]]+1 local commit([^[:alnum:]_]|$)")?
+            assert f.head(paths[i])? == target
+        }
+        assert read("${f.home}/peak")? == "2"
+        assert !std.sys.Fs.exists("${f.home}/barrier-timeout")?
+    }
+}
+
 test "mixed results" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("muster-git")?

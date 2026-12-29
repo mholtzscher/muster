@@ -26,7 +26,7 @@ pub fn sync(options: Options) -> Report
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, matched, options, progress, color)?
-    apply_resets(mut batch, options.hooks, options.verbose, color)?
+    apply_resets(mut batch, options, color)?
     Report { results: batch.results, filtered: filtered.excluded, elapsed_ns: std.sys.Clock.now() - start }
 }
 
