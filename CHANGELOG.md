@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/mholtzscher/muster/compare/v0.9.1...v0.9.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **cli:** put blank lines between sync reports instead of below headers ([#40](https://github.com/mholtzscher/muster/issues/40)) ([c61150e](https://github.com/mholtzscher/muster/commit/c61150ea9442180b942b84a92b63810394c8a185))
+
 ## [0.9.1](https://github.com/mholtzscher/muster/compare/v0.9.0...v0.9.1) (2026-12-29)
 
 
