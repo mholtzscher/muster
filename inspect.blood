@@ -55,7 +55,7 @@ priv fn config_values(path: str, key: str) -> Option<str>
 
 priv fn identify_root(id: muster.identity.RepoId, path: str,
     root_id: std.sys.FileId, metadata_id: std.sys.FileId) -> muster.LocalState
-    needs { std.sys.Process } fails { muster.Diagnostic } {
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
     let layout = muster.checked_text(.Git, ["rev-parse", "--show-prefix", "--git-dir",
         "--git-common-dir", "--is-inside-work-tree"], path)?
     if layout != "\n.git\n.git\ntrue\n" { return .Conflict(.UnsafePath) }
@@ -64,6 +64,7 @@ priv fn identify_root(id: muster.identity.RepoId, path: str,
     if !raw.ends_with("\n") || !matches_origin(id, raw[0..raw.len() - 1]) {
         return .Conflict(.OriginMismatch)
     }
+    if linked_worktree_conflict(path) is .Some(reason) { return .Conflict(reason) }
     .MatchingClone(LocalClone { id: id.clone(), path: path.clone(),
         root_id: .Some(root_id), metadata_id: .Some(metadata_id) })
 }
@@ -87,104 +88,51 @@ priv fn private_refs(dir: str) -> bool needs { std.sys.Fs } fails { muster.RepoE
     true
 }
 
-priv fn directory_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
-    let .Some(info) = entry_stat(path) ?? .None else { return .None }
-    if !(info.kind is .Dir) { return .None }
-    info.file_id()
-}
-
-priv fn regular_text(path: str) -> Option<str> needs { std.sys.Fs } {
-    if !((entry_kind(path) ?? .None) is .Some(.File)) { return .None }
-    let text: Option<str> = try std.sys.Fs.read_text(path)
-    text
-}
-
-priv fn resolve_from(base: str, target: str) -> str {
-    if target.starts_with("/") { return std.path.normalize(target).clone() }
-    std.path.normalize(std.path.join(base, target)).clone()
-}
-
-priv fn valid_oid(text: str) -> bool {
-    if text.len() != 40 && text.len() != 64 { return false }
-    for c in text.chars() {
-        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
-    }
-    true
-}
-
-// `git worktree list` silently skips metadata entries it cannot read, so
-// cross-check its records against the directories actually present, and
-// reject prunable or malformed records instead of trusting the listing.
-priv fn linked_worktree_conflict(path: str, metadata_id: std.sys.FileId) -> Option<muster.ConflictReason>
+// Git lists the primary checkout first and can omit unreadable worktrees.
+// Check the inventory before relying on Git for branch ownership.
+priv fn linked_worktree_conflict(path: str) -> Option<muster.ConflictReason>
     needs { std.sys.Fs, std.sys.Process } {
     let dir = "$path/.git/worktrees"
-    let kind = match (try entry_kind(dir)) {
-        .Ok(kind) => kind,
-        .Err(_) => return .Some(.InvalidWorktreeMetadata),
-    }
-    match kind {
-        .None => return .None,
-        .Some(.Dir) => {},
-        .Some(_) => return .Some(.InvalidWorktreeMetadata),
-    }
-    let contents = match (try std.sys.Fs.list_lossless(dir)) {
-        .Ok(contents) => contents,
-        .Err(_) => return .Some(.InvalidWorktreeMetadata),
-    }
-    if !contents.invalid.is_empty() { return .Some(.InvalidWorktreeMetadata) }
-    let entries = contents.entries
-    if entries.is_empty() { return .None }
     let invalid: Option<muster.ConflictReason> = .Some(.InvalidWorktreeMetadata)
-    for entry in entries {
-        if !(entry.kind is .Dir) { return invalid }
-        let admin = std.path.join(dir, entry.name)
-        if !(private_refs(admin) ?? false) { return invalid }
-        let .Some(admin_id) = directory_id(admin) else { return invalid }
-        let .Some(pointer) = regular_text("$admin/gitdir") else { return invalid }
-        if !pointer.ends_with("/.git\n") || pointer.contains("\0") { return invalid }
-        let file = resolve_from(admin, pointer[0..pointer.len() - 1].clone())
-        let .Ok(root) = try std.path.parent(file) else { return invalid }
-        let .Some(back) = regular_text(file) else { return invalid }
-        if !back.starts_with("gitdir: ") || !back.ends_with("\n") { return invalid }
-        let target = back[8..back.len() - 1].clone()
-        if target.is_empty() || target.contains("\n") || target.contains("\0") { return invalid }
-        if directory_id(resolve_from(root, target)) != .Some(admin_id) { return invalid }
-        let .Some(common) = regular_text("$admin/commondir") else { return invalid }
-        if !common.ends_with("\n") { return invalid }
-        let common_target = common[0..common.len() - 1].clone()
-        if common_target.is_empty() || common_target.contains("\n") || common_target.contains("\0") { return invalid }
-        if directory_id(resolve_from(admin, common_target)) != .Some(metadata_id) { return invalid }
+    match (try entry_kind(dir)) {
+        .Ok(.None) => return .None,
+        .Ok(.Some(.Dir)) => {},
+        _ => return invalid,
     }
+    let .Ok(contents) = try std.sys.Fs.list_lossless(dir) else { return invalid }
+    if !contents.invalid.is_empty() { return invalid }
+    if contents.entries.is_empty() { return .None }
+    for entry in contents.entries {
+        if !(entry.kind is .Dir) || !(private_refs(std.path.join(dir, entry.name)) ?? false) { return invalid }
+    }
+
     let raw = muster.checked_text(.Git, ["worktree", "list", "--porcelain", "-z"], path) ?? ""
     if !raw.ends_with("\0\0") { return invalid }
     let records = raw[0..raw.len() - 2].clone().split("\0\0")
-    if records.len() != entries.len() + 1 { return invalid }
-    // Git lists the primary checkout first. Only its branch can move here.
+    if records.len() != contents.entries.len() + 1 { return invalid }
+    let branch_prefix = "branch refs/heads/"
     let primary: Option<str> = .None
     for i in 0..records.len() {
         let fields = records[i].split("\0")
-        if fields.len() < 3 || fields.len() > 4 { return invalid }
-        if !fields[0].starts_with("worktree ") || fields[0].len() <= 9 { return invalid }
-        if !fields[1].starts_with("HEAD ") || !valid_oid(fields[1][5..fields[1].len()]) { return invalid }
-        if fields.len() == 4 && fields[3] != "locked" && !fields[3].starts_with("locked ") { return invalid }
+        if fields.len() < 3 || !fields[0].starts_with("worktree ") || !fields[1].starts_with("HEAD ") { return invalid }
+        if fields.len() > 3 && fields[3].starts_with("prunable") { return invalid }
+        if i != 0 {
+            let file = "${fields[0][9..fields[0].len()]}/.git"
+            if !((entry_kind(file) ?? .None) is .Some(.File)) { return invalid }
+            let pointer = std.sys.Fs.read_text(file) ?? ""
+            if !pointer.starts_with("gitdir: ") { return invalid }
+        }
         let head = fields[2]
         if head == "detached" {
-            let oid = fields[1][5..fields[1].len()]
-            let zero = true
-            for c in oid.chars() {
-                if c != '0' { zero = false }
-            }
-            if zero { return invalid }
+            // Git reports a broken HEAD as a detached all-zero object ID.
+            if fields[1].replace("0", "") == "HEAD " { return invalid }
             continue
         }
-        if !head.starts_with("branch refs/heads/") || head.len() <= 18 { return invalid }
-        let branch = head[18..head.len()]
+        if !head.starts_with(branch_prefix) || head.len() <= branch_prefix.len() { return invalid }
         if i == 0 {
-            primary = .Some(branch.clone())
-        } else if primary is .Some(standing) {
-            if branch == standing {
-                return .Some(.BranchCheckedOutElsewhere(branch.clone()))
-            }
+            primary = .Some(head.clone())
+        } else if primary is .Some(branch) && branch == head {
+            return .Some(.BranchCheckedOutElsewhere(head[branch_prefix.len()..head.len()].clone()))
         }
     }
     .None
@@ -218,16 +166,9 @@ pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
             return .Conflict(.UnsafePath)
         }
     }
-    let state = match (try identify_root(id, path, root_id, metadata_id)) {
+    match (try identify_root(id, path, root_id, metadata_id)) {
         .Ok(state) => state,
         .Err(e) => fail .InspectFailed(move e),
-    }
-    match state {
-        .MatchingClone(repo) => match linked_worktree_conflict(path, metadata_id) {
-            .Some(reason) => .Conflict(reason),
-            .None => .MatchingClone(repo),
-        },
-        other => other,
     }
 }
 
