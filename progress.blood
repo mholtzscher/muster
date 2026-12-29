@@ -70,7 +70,7 @@ priv fn wait_with_progress<T>(channel: std.sync.Channel<T>, phase: Progress,
 priv fn age_label(start_ns: u64, now_ns: u64) -> str {
     if now_ns <= start_ns { return "" }
     let seconds = (now_ns - start_ns) / 1_000_000_000
-    if seconds < 5 { return "" }
+    if seconds < 3 { return "" }
     " (${seconds}s)"
 }
 
