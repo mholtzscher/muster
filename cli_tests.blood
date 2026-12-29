@@ -11,10 +11,8 @@ priv fn argv(words: Vec<str>) -> Vec<std.bytes.Bytes> {
 }
 
 priv fn parse(args: [std.bytes.Bytes]) -> Options needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
-    match parse_args(args)? {
-        .Sync(options) => options,
-        .Config(_) => fail .InvalidOptions("expected sync arguments"),
-    }
+    let .Sync(options) = parse_args(args)? else { fail .InvalidOptions("expected sync arguments") }
+    options
 }
 
 priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, RunError } {
@@ -89,6 +87,8 @@ test "malformed arguments return usage code 2" {
     assert usage_error(argv(["org", "a", "--clone-only", "--force-update"]))?
     assert usage_error(argv(["user", "a", "--verbose", "--no-verbose"]))?
     assert usage_error(argv(["org", "a", "--no-include-archived", "--include-archived"]))?
+    assert usage_error(argv(["--verbose", "org", "a"]))?
+    assert usage_error(argv(["--verbose", "config"]))?
     let args = argv(["org", "a", "--dir"])
     let bad = std.bytes.Bytes.new()
     bad.push_byte(255)
@@ -110,9 +110,13 @@ priv fn help_warns(text: str) -> bool {
     text.contains("--force-update") && text.contains("without prompting")
 }
 
-test "help explains configured orgs and warns about force" {
+test "help explains configured orgs and users and warns about force" {
     let root = help_text(["--help"])?
-    assert root.contains("With no arguments") && root.contains("[org.<login>]")
+    assert root.contains("With no subcommand") && root.contains("[org.<login>]")
+    assert root.contains("[user.<login>]")
+    assert root.contains("--verbose") && root.contains("--no-verbose")
+    assert root.contains("Sync repositories owned by a user") && root.contains("Sync repositories owned by an organization")
+    assert root.contains("Show ~/.config/muster/config.toml, or create it with --init")
     assert help_warns(root)
     assert help_warns(help_text(["org", "--help"])?)
     assert help_warns(help_text(["user", "--help"])?)

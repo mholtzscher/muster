@@ -301,7 +301,9 @@ test "config --init creates commented defaults once without overwriting" {
             "# exclude = ", "# post_clone = ", "# post_update = "] {
             assert org_part.contains(prefix)
         }
-        assert invoke(home, [], "", 2)?.contains("[org.example]")
+        let err = invoke(home, [], "", 2)?
+        assert err.contains("[org.example]")
+        assert err.contains("[user.")
 
         for content in ["# edited café\nworkers = 3   ", "workers = ["] {
             std.sys.write_text(path, content)?
@@ -1019,7 +1021,7 @@ test "hooks do not run for archived or blocked repositories" {
     }
 }
 
-test "no-arg syncs configured orgs in TOML order, including empty tables, ignoring users" {
+test "no-arg syncs orgs then users, each group in file order, including empty tables" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close() ?? ()
@@ -1028,19 +1030,61 @@ test "no-arg syncs configured orgs in TOML order, including empty tables, ignori
         std.sys.write_text("$home/pages.empty", "[[]]\n")?
         let config_dir = "$home/.config/muster"
         std.sys.Fs.make_dir_all(config_dir)?
-        std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\npost_clone = 'printf ran > $home/hook-ran'\n\n[org.team]\ninclude = ['docs']\n\n[org.empty]\n\n[user.ghost]\nvisibility = 'private'\n")?
+        std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\npost_clone = 'printf ran > $home/hook-ran'\n\n[user.team]\ninclude = ['docs']\n\n[org.team]\ninclude = ['docs']\n\n[org.empty]\n")?
         let out = invoke(home, [], "", 0)?
         assert out.contains("Team · 1 of 2 repositories")
         assert entries("$home/work/shared/Team")? == ["docs"]
         assert entries("$home/work/shared")? == ["Team"]
+        assert entries("$home/work")? == ["shared"]
         assert std.sys.Fs.exists("$home/hook-ran")?
         let calls = std.sys.Fs.read_text("$home/calls")?
         assert ordered(calls, "/orgs/team/repos", "/orgs/empty/repos")
-        assert !calls.contains("ghost")
+        assert ordered(calls, "/orgs/empty/repos", "/users/team/repos")
+        let quiet = invoke(home, ["--no-verbose"], "MUSTER_VERBOSE=true", 0)?
+        assert !words(quiet).contains("current docs")
+        let loud = invoke(home, ["--verbose"], "MUSTER_VERBOSE=false", 0)?
+        assert words(loud).split("current docs").len() == 3
     }
 }
 
-test "no-arg without configured orgs or with an invalid org table fails before discovery" {
+test "no-arg syncs a user-only configuration" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs", "extra"])?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\n\n[user.team]\ninclude = ['docs']\n")?
+        let out = invoke(home, [], "", 0)?
+        assert out.contains("Team · 1 of 2 repositories")
+        assert entries("$home/work/shared/Team")? == ["docs"]
+        let calls = std.sys.Fs.read_text("$home/calls")?
+        assert calls.contains("/users/team/repos")
+        assert !calls.contains("/orgs/")
+    }
+}
+
+test "root rejects sync flags and conflicting verbose flags without side effects" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        setup(home, ["docs"])?
+        let config_dir = "$home/.config/muster"
+        std.sys.Fs.make_dir_all(config_dir)?
+        std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\n\n[org.team]\ninclude = ['docs']\n\n[user.team]\ninclude = ['docs']\n")?
+        let cases: Vec<Vec<str>> = [["--verbose", "--no-verbose"], ["--no-verbose", "--verbose"],
+            ["--force-update"], ["--clone-only"], ["--verbose", "--bogus"]]
+        for args in cases {
+            let _ = invoke(home, args, "", 2)?
+            assert !std.sys.Fs.exists("$home/calls")?
+            assert entries("$home/work")?.is_empty()
+        }
+    }
+}
+
+test "no-arg without configured targets or with an invalid org or user table fails before discovery" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close() ?? ()
@@ -1049,11 +1093,17 @@ test "no-arg without configured orgs or with an invalid org table fails before d
         let (out, err) = invoke_both(home, [], [], 2)?
         assert out.is_empty()
         assert err.contains("[org.example]")
+        assert err.contains("[user.")
         assert !std.sys.Fs.exists("$home/calls")?
 
         let config_dir = "$home/.config/muster"
         std.sys.Fs.make_dir_all(config_dir)?
         std.sys.write_text("$config_dir/config.toml", "[org.team]\n\n[org.broken]\nvisibility = 'hidden'\n")?
+        let _ = invoke(home, [], "", 2)?
+        assert !std.sys.Fs.exists("$home/calls")?
+        assert entries("$home/work")?.is_empty()
+
+        std.sys.write_text("$config_dir/config.toml", "[org.team]\n\n[user.team]\nvisibility = 'hidden'\n")?
         let _ = invoke(home, [], "", 2)?
         assert !std.sys.Fs.exists("$home/calls")?
         assert entries("$home/work")?.is_empty()
