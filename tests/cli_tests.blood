@@ -602,7 +602,7 @@ test "terminal discovery clears the target before the header or error" {
         setup(home, [])?
         let command = "${tool("stty")} cols 80 && \"$$MUSTER_BIN\""
         let label = "  discovering repositories · anomalyco"
-        let out = terminal_output(home, "$command org anomalyco", "DELAY=6.25")?
+        let out = terminal_output(home, "$command org anomalyco", "DELAY=4.25")?
         assert out.starts_with("\r$label\r")
         assert ordered(out, "\r$label (", "\r\x1b[2Kanomalyco · 0 repositories · 8 workers")
         assert out.contains("No repositories found")
@@ -644,7 +644,7 @@ test "active progress refreshes elapsed time while one clone remains" {
         defer tmp.close() ?? ()
         let home = tmp.path()
         seed(home, ["one"])?
-        let frames = terminal_frames(home, 80, 1, "CLONE_DELAY=7.5")?
+        let frames = terminal_frames(home, 80, 1, "CLONE_DELAY=5.5")?
         let solo = "  0/1 checked · 1 active · one"
         assert frames.contains(solo)
         let last_age = 0u64
@@ -653,7 +653,7 @@ test "active progress refreshes elapsed time while one clone remains" {
             if frame == solo { continue }
             assert frame.starts_with("$solo (") && frame.ends_with("s)")
             let age = std.num.parse_u64(frame[solo.len() + 2..frame.len() - 2])?
-            assert age >= 5 && age > last_age
+            assert age >= 3 && age > last_age
             last_age = age
             updates += 1
         }

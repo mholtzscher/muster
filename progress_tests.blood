@@ -3,13 +3,13 @@ namespace muster
 test "progress ages each worker independently at whole seconds" {
     let active: Vec<ActiveRepo> = [
         ActiveRepo { index: 1, name: "obsidian", start_ns: 0 },
-        ActiveRepo { index: 0, name: "skills", start_ns: 27_000_000_001 },
+        ActiveRepo { index: 0, name: "skills", start_ns: 29_000_000_001 },
     ]
     let phase = Progress.Checking { checked: 62, total: 64, active: active.view_of() }
     assert render_progress(phase, 32_000_000_000, 80) ==
         "  62/64 checked · 2 active · obsidian (32s), skills"
     assert render_progress(phase, 32_000_000_001, 80) ==
-        "  62/64 checked · 2 active · obsidian (32s), skills (5s)"
+        "  62/64 checked · 2 active · obsidian (32s), skills (3s)"
 }
 
 test "progress reserves the last cell and counts omitted names" {
@@ -38,17 +38,17 @@ test "long names retain the age within the available columns" {
     assert render_progress(phase, 32_000_000_000, std.text.str_width(expected) + 1) == expected
 }
 
-test "discovery shows the login and ages from five seconds within the terminal width" {
+test "discovery shows the login and ages from three seconds within the terminal width" {
     let phase = Progress.Discovering { login: "anomalyco", start_ns: 1 }
     let line = "  discovering repositories · anomalyco"
-    assert render_progress(phase, 5_000_000_000, 0) == line
-    assert render_progress(phase, 5_000_000_001, 80) == "$line (5s)"
-    assert render_progress(phase, 6_000_000_001, 80) == "$line (6s)"
-    let short = "  discovering repositories · anom… (6s)"
-    assert render_progress(phase, 6_000_000_001, std.text.str_width(short) + 1) == short
-    assert render_progress(phase, 6_000_000_001, 12) == "discovering"
+    assert render_progress(phase, 3_000_000_000, 0) == line
+    assert render_progress(phase, 3_000_000_001, 80) == "$line (3s)"
+    assert render_progress(phase, 4_000_000_001, 80) == "$line (4s)"
+    let short = "  discovering repositories · anom… (4s)"
+    assert render_progress(phase, 4_000_000_001, std.text.str_width(short) + 1) == short
+    assert render_progress(phase, 4_000_000_001, 12) == "discovering"
     for width in 1..50 {
-        let fitted = render_progress(phase, 6_000_000_001, width)
+        let fitted = render_progress(phase, 4_000_000_001, width)
         assert std.text.str_width(fitted) < width
         assert !fitted.contains("+1 more")
     }
