@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.0](https://github.com/mholtzscher/muster/compare/v0.6.0...v0.7.0) (2026-12-29)
+
+
+### Features
+
+* **filter:** support repository filtering with per-target config ([#26](https://github.com/mholtzscher/muster/issues/26)) ([3a3ccbe](https://github.com/mholtzscher/muster/commit/3a3ccbe120412ccabc3902e830e25df39ae17fa8))
+* **hooks:** add post-clone and post-update shell hooks ([#24](https://github.com/mholtzscher/muster/issues/24)) ([6c82f78](https://github.com/mholtzscher/muster/commit/6c82f78158d55127baa370d032d032a786e230f3))
+* **progress:** show elapsed timer starting at three seconds ([#30](https://github.com/mholtzscher/muster/issues/30)) ([1b8f689](https://github.com/mholtzscher/muster/commit/1b8f6894a4a08f0dc9b641aa6bab2665e74b68f5))
+* **sync:** allow primary checkouts with linked worktrees ([#31](https://github.com/mholtzscher/muster/issues/31)) ([b18b0b8](https://github.com/mholtzscher/muster/commit/b18b0b817dd79a36f6e4b5063dac6319b8b5b68a))
+
+
+### Performance Improvements
+
+* **sync:** speed up forced resets ([#29](https://github.com/mholtzscher/muster/issues/29)) ([6f5c032](https://github.com/mholtzscher/muster/commit/6f5c032c77f5f7dc4c1d614cde9d4dd59f8f505a))
+
 ## [0.6.0](https://github.com/mholtzscher/muster/compare/v0.5.1...v0.6.0) (2026-12-28)
 
 

@@ -1,6 +1,6 @@
 Package {
     name: "muster"
-    version: "0.6.0" // x-release-please-version
+    version: "0.7.0" // x-release-please-version
     entry: "muster.main"
     deps: [
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }

@@ -2,7 +2,7 @@ namespace muster
 
 /// Sync GitHub repositories. --force-update can remove local commits from a branch without prompting.
 @derive(cli.Command)
-@cli.Command(name: "muster", version: "0.6.0") // x-release-please-version
+@cli.Command(name: "muster", version: "0.7.0") // x-release-please-version
 priv enum Command {
     /// Sync repositories owned by a user.
     User { options: SyncOptions },
