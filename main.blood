@@ -3,7 +3,12 @@ namespace muster
 priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
     std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let report = sync(options)?
-    stdout("${render_summary(report)}\n")?
+    let summary = if progress_enabled() {
+        summary_at_width(report, effective_columns())
+    } else {
+        render_summary(report)
+    }
+    stdout("$summary\n")?
     exit_status(report)
 }
 

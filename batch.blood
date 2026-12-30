@@ -26,20 +26,20 @@ priv struct ActiveRepo {
     name: str,
 }
 
-priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, progress: bool, color: bool)
+priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, output: Output)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let protocol = inventory.protocol
     let items: Vec<Work> = []
     for repo in inventory.repositories {
         items.push(.Repo { repo: repo.clone(), protocol })
     }
-    coordinate(mut batch, items, options, progress, color)?
+    coordinate(mut batch, items, options, output)?
 }
 
 // Bounded sliding window shared by both phases. Workers only send events;
 // the coordinator owns progress rendering and all result output. On an
 // output failure it schedules nothing new, then joins every started worker.
-priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, progress: bool, color: bool)
+priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, output: Output)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let total = items.len()
     if total == 0 { return }
@@ -58,7 +58,7 @@ priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, progres
                 let task = fork {
                     let job = match items[index].clone() {
                         .Repo { repo, protocol } => {
-                            if progress {
+                            if output.interactive {
                                 let name = repo.id.name().to_owned()
                                 let _ = channel.send(.Started { index, start_ns: std.sys.Clock.now(), name })
                             }
@@ -71,7 +71,7 @@ priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, progres
                 handles.push_linear(move task)
                 next += 1
             }
-            let received = try receive(mut batch, channel, checked, total, mut active, options.verbose, color)
+            let received = try receive(mut batch, channel, checked, total, mut active, options.verbose, output)
             if received is .Err(err) {
                 error = .Some(err)
                 break
@@ -85,10 +85,10 @@ priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, progres
 }
 
 priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
-    checked: u64, total: u64, mut active: Vec<ActiveRepo>, verbose: bool, color: bool)
+    checked: u64, total: u64, mut active: Vec<ActiveRepo>, verbose: bool, output: Output)
     needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
     loop {
-        let item = wait_for_check(channel, checked, total, active)?
+        let item = wait_for_check(channel, checked, total, active, output.color)?
         match item {
             .Started { index, start_ns, name } => {
                 active.push(ActiveRepo { index, start_ns, name })
@@ -98,7 +98,7 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
             .Finished { index, job } => {
                 active.retain { repo => repo.index != index }
                 match job {
-                    .Complete(result) => record(mut batch, move result, verbose, color)?,
+                    .Complete(result) => record(mut batch, move result, verbose, output)?,
                     .PendingReset { repo, plan } => batch.resets.push(Pending { repo, plan }),
                 }
                 return
@@ -107,9 +107,11 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
     }
 }
 
-priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, color: bool)
-    needs { std.sys.Stdio } fails { RunError } {
-    if render_result(result, verbose, color) is .Some(line) {
+priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, output: Output)
+    needs { std.sys.Stdio, std.sys.Tty } fails { RunError } {
+    let current = output
+    if current.interactive { current.usable_columns = effective_columns() }
+    if render_result(result, verbose, current) is .Some(line) {
         if result.outcome.is_error() {
             std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch {
                 std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
@@ -144,7 +146,7 @@ priv fn reset_repo(move pending: Pending, hooks: Hooks) -> RepoResult
     RepoResult { id: pending.repo.id().to_owned(), outcome }
 }
 
-priv fn apply_resets(mut batch: Batch, options: Options, color: bool)
+priv fn apply_resets(mut batch: Batch, options: Options, output: Output)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let count = batch.resets.len()
     if count == 0 { return }
@@ -162,7 +164,7 @@ priv fn apply_resets(mut batch: Batch, options: Options, color: bool)
     }
     // Reset workers send no Started events, so the coordinator never renders
     // progress for this phase.
-    coordinate(mut batch, items, options, false, color)?
+    coordinate(mut batch, items, options, output)?
 }
 
 priv fn write_reset_list(bytes: [u8]) -> ()

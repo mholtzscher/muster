@@ -6,9 +6,10 @@ pub fn sync(options: Options) -> Report
     fails { RunError } {
     let start = std.sys.Clock.now()
     let progress = progress_enabled()
+    let color = progress && std.sys.Env.var("NO_COLOR").is_none()
     let login = match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
     let inventory = if show_discovery_progress(progress, login) {
-        discover_with_progress(options.target, login)?
+        discover_with_progress(options.target, login, color)?
     } else {
         discover(options.target)?
     }
@@ -22,11 +23,16 @@ pub fn sync(options: Options) -> Report
     let repo_summary = if filtered.excluded > 0 { "$matched_count of $discovered $repos" } else { "$discovered $repos" }
     let count: u64 = options.workers
     let workers = if count == 1 { "worker" } else { "workers" }
-    stdout("$owner · $repo_summary · $count $workers\n")?
-    let color = progress && std.sys.Env.var("NO_COLOR").is_none()
+    let output = Output {
+        interactive: progress,
+        color,
+        usable_columns: if progress { effective_columns() } else { 0 },
+        repo_width: if progress { repo_field_width(matched.repositories) } else { 11 },
+    }
+    stdout(render_header(output, owner, repo_summary, "$count $workers"))?
     let batch = Batch { results: [], resets: [] }
-    first_pass(mut batch, matched, options, progress, color)?
-    apply_resets(mut batch, options, color)?
+    first_pass(mut batch, matched, options, output)?
+    apply_resets(mut batch, options, output)?
     Report { results: batch.results, filtered: filtered.excluded, elapsed_ns: std.sys.Clock.now() - start }
 }
 
@@ -120,10 +126,10 @@ priv fn stdout(text: str) needs { std.sys.Stdio } fails { RunError } {
     }
 }
 
-priv fn discover_with_progress(target: Target, login: str) -> Discovery
+priv fn discover_with_progress(target: Target, login: str, color: bool) -> Discovery
     needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
     let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
-    let display = start_progress(phase)?
+    let display = start_progress(phase, color)?
     let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
     let received = scope {
         let worker = fork {
