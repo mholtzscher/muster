@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/mholtzscher/muster/compare/v0.9.2...v0.10.0) (2026-12-30)
+
+
+### Features
+
+* **cli:** align repository output and show a spinner during sync ([#42](https://github.com/mholtzscher/muster/issues/42)) ([8ee367a](https://github.com/mholtzscher/muster/commit/8ee367a4f5bbdbbda445fd9b91044d7579893421))
+
 ## [0.9.2](https://github.com/mholtzscher/muster/compare/v0.9.1...v0.9.2) (2026-12-29)
 
 
