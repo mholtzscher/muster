@@ -33,7 +33,7 @@ test "sliding window collects each blocked destination once" {
             let limits: Vec<WorkerCount> = [1, 4, 8]
             for limit in limits {
                 let batch = Batch { results: [], resets: [] }
-                first_pass(mut batch, inventory, blocked_options(directory, limit), false, false)?
+                first_pass(mut batch, inventory, blocked_options(directory, limit), plain_output(false))?
                 assert batch.resets.is_empty()
                 assert batch.results.len() == inventory.repositories.len()
                 let seen: Set<str> = Set.new()
@@ -58,7 +58,7 @@ test "coordinator stops and joins outstanding workers after output failure" {
                 prepare_blocked_destinations(directory)?
                 let inventory = blocked_inventory()?
                 let batch = Batch { results: [], resets: [] }
-                let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), false, false)
+                let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), plain_output(false))
                 assert result is .Err(.OutputFailed(_))
                 assert batch.results.is_empty()
             }
@@ -75,10 +75,13 @@ test "progress reflects starts before the first completion" {
             prepare_blocked_destinations(directory)?
             let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
-            first_pass(mut batch, inventory, blocked_options(directory, 1), true, false)?
+            first_pass(mut batch, inventory, blocked_options(directory, 1), tty_output(false, 79, 11))?
             let output = std.sys.Stdio.Capture.stdout_text()?
-            assert output.starts_with("\r  0/19 checked · 1 active · repo-0\r\x1b[2K")
-            assert !output.contains(" 0 active")
+            let name_at = output.find("repo-0") ?? output.len()
+            assert name_at < output.len()
+            assert std.text.str_width(output[1..name_at]) == 12
+            assert output.contains("0/19")
+            assert !output.contains("0 active")
         }
     }
 }
@@ -116,12 +119,15 @@ test "progress orders late start events by time and removes the finished index" 
             let _ = channel.send(.Started { index: 1, start_ns: now, name: inventory.repositories[1].id.name().to_owned() })
             let job = complete(inventory.repositories[1], .Blocked(.Conflict(.NotRepository)))
             let _ = channel.send(.Finished { index: 1, job })
-            let received = try receive(mut batch, channel, 0, inventory.repositories.len(), mut active, true, false)
+            let received = try receive(mut batch, channel, 0, inventory.repositories.len(), mut active, true, plain_output(false))
             std.sync.Channel.close(channel)
             std.sync.Channel.release(move channel)
             assert received.is_ok()
             assert active.len() == 1 && active[0].index == 0
-            assert std.sys.Stdio.Capture.stdout_text()?.contains("2 active · repo-1, repo-0\r\x1b[2K")
+            let progress_text = std.sys.Stdio.Capture.stdout_text()?
+            let first_at = progress_text.find("repo-1") ?? progress_text.len()
+            let second_at = progress_text.find_from("repo-0", first_at) catch { NotFound { .. } => progress_text.len() }
+            assert first_at < second_at
         }
     }
 }
@@ -135,7 +141,7 @@ test "failed live progress write joins outstanding workers" {
             prepare_blocked_destinations(directory)?
             let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
-            let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), true, false)
+            let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), tty_output(false, 79, 11))
             assert result is .Err(.OutputFailed(_))
             assert batch.results.is_empty()
         }
@@ -145,7 +151,7 @@ test "failed live progress write joins outstanding workers" {
 test "discovery reports output failure when the initial progress write fails" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
-            let result = try discover_with_progress(.User("owner"), "owner")
+            let result = try discover_with_progress(.User("owner"), "owner", false)
             assert result is .Err(.OutputFailed(_))
         }
     }
