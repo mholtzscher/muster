@@ -223,7 +223,6 @@ pub enum HookStatus {
 
 @derive(Copy, std.Eq)
 pub enum DiagnosticCause {
-    None,
     MalformedAccount,
     InvalidActiveLogin,
     InvalidGitProtocol,
@@ -258,7 +257,7 @@ pub enum DiagnosticCause {
 pub struct Diagnostic {
     pub tool: Tool,
     pub failure: ProcessFailure,
-    pub cause: DiagnosticCause = .None,
+    pub cause: Option<DiagnosticCause> = .None,
 }
 
 pub enum RunError {

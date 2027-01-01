@@ -77,7 +77,6 @@ priv fn failure_reason(failure: ProcessFailure, timeout_text: str) -> str {
 
 priv fn diagnostic_cause_text(cause: DiagnosticCause) -> str {
     match cause {
-        .None => "",
         .MalformedAccount => "malformed account response",
         .InvalidActiveLogin => "invalid active account login",
         .InvalidGitProtocol => "invalid git_protocol setting",
@@ -112,10 +111,10 @@ priv fn diagnostic_cause_text(cause: DiagnosticCause) -> str {
 // Do not forward subprocess detail: it may contain secrets or raw stderr.
 priv fn diagnostic(d: Diagnostic) -> str {
     let tool = tool_name(d.tool)
-    if d.cause is .None {
+    let .Some(cause_kind) = d.cause else {
         return "$tool: ${failure_reason(d.failure, "timed out")}"
     }
-    let cause = diagnostic_cause_text(d.cause)
+    let cause = diagnostic_cause_text(cause_kind)
     if d.failure is .InvalidOutput {
         return "$tool: $cause"
     }

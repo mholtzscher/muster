@@ -44,7 +44,7 @@ priv fn github_query(target: Target, login: str) -> GithubQuery {
 }
 
 priv fn github_invalid(cause: DiagnosticCause) -> RunError {
-    .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput, cause })
+    .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .Some(cause) })
 }
 
 priv fn same_visibility(a: Visibility, b: Visibility) -> bool {

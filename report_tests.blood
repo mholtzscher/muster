@@ -70,24 +70,24 @@ test "diagnostic causes replace generic invalid output and pair with termination
     assert diagnostic(uncategorized) == "gh: invalid output"
     assert render_run_error(.DiscoveryFailed(uncategorized)) == "error: repository discovery failed (gh: invalid output)"
 
-    let protocol = Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .InvalidGitProtocol }
+    let protocol = Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .Some(.InvalidGitProtocol) }
     assert diagnostic(protocol) == "gh: invalid git_protocol setting"
     assert render_run_error(.DiscoveryFailed(protocol)) == "error: repository discovery failed (gh: invalid git_protocol setting)"
 
-    let clone_verify = Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .CloneVerificationFailed }
+    let clone_verify = Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(.CloneVerificationFailed) }
     let clone_failed = sample_result(.Failed(.CloneFailed(clone_verify)))?
     assert (render_plain_result(clone_failed, false, false) ?? "") == "  failed    docs  clone failed (git: clone verification failed); inspect destination before retrying"
 
     let checkout_verify = Diagnostic {
         tool: .Git,
         failure: .Terminated(.Code { code: 1 }),
-        cause: .CheckoutVerificationFailed,
+        cause: .Some(.CheckoutVerificationFailed),
     }
     assert diagnostic(checkout_verify) == "git: checkout verification failed (exit code 1)"
     let ff_failed = sample_result(.Failed(.FastForwardFailed(checkout_verify)))?
     assert (render_plain_result(ff_failed, false, false) ?? "") == "  failed    docs  fast-forward failed (git: checkout verification failed (exit code 1)); inspect index and worktree before retrying"
 
-    let prepare_timeout = Diagnostic { tool: .Git, failure: .Timeout, cause: .RefTransactionPrepareFailed }
+    let prepare_timeout = Diagnostic { tool: .Git, failure: .Timeout, cause: .Some(.RefTransactionPrepareFailed) }
     assert diagnostic(prepare_timeout) == "git: ref transaction prepare failed (timed out)"
 
     let causes: Vec<DiagnosticCause> = [

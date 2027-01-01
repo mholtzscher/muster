@@ -119,7 +119,7 @@ test "github graphql pages retain private and public repos" {
 priv fn inventory_cause(query: GithubQuery, text: str) -> Option<DiagnosticCause> {
     let .Err(.DiscoveryFailed(d)) = try github_inventory(query, text) else { return .None }
     if !(d.tool is .Gh) || !(d.failure is .InvalidOutput) { return .None }
-    .Some(d.cause)
+    d.cause
 }
 
 test "github protocol and inventory preserve distinct diagnostic causes" {
@@ -127,7 +127,7 @@ test "github protocol and inventory preserve distinct diagnostic causes" {
         assert false
         return
     }
-    assert proto_err == Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .InvalidGitProtocol }
+    assert proto_err == Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .Some(.InvalidGitProtocol) }
 
     let rest = github_query(.Org("Alice"), "Bob")
     let graphql = github_query(.User("Alice"), "Bob")

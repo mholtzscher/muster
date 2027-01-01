@@ -1,12 +1,12 @@
 namespace muster.git
 
 priv fn invalid_git(cause: muster.DiagnosticCause) -> muster.Diagnostic {
-    muster.Diagnostic { tool: .Git, failure: .InvalidOutput, cause }
+    muster.Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(cause) }
 }
 
 priv fn git_cause(d: muster.Diagnostic, cause: muster.DiagnosticCause) -> muster.Diagnostic {
     if !(d.failure is .Spawn) && d.cause is .None {
-        return muster.Diagnostic { tool: d.tool, failure: d.failure, cause }
+        return muster.Diagnostic { tool: d.tool, failure: d.failure, cause: .Some(cause) }
     }
     d
 }

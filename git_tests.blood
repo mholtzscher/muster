@@ -6,10 +6,10 @@ test "Git count classification distinguishes zero on each side" {
     assert relation_from_counts("0\t1\n")? is .Behind(1)
     assert relation_from_counts("1\t2\n")? is .Diverged { ahead: 1, behind: 2 }
     assert (try relation_from_counts("18446744073709551616\t0\n")) is .Err(muster.Diagnostic {
-        tool: .Git, failure: .InvalidOutput, cause: .InvalidCommitCounts,
+        tool: .Git, failure: .InvalidOutput, cause: .Some(.InvalidCommitCounts),
     })
     assert (try relation_from_counts("1 2\n")) is .Err(muster.Diagnostic {
-        tool: .Git, failure: .InvalidOutput, cause: .InvalidCommitCounts,
+        tool: .Git, failure: .InvalidOutput, cause: .Some(.InvalidCommitCounts),
     })
 }
 
@@ -118,7 +118,7 @@ test "fetch isolates default ref and compares rewritten history" {
         fixture_git(root, ["branch", "other"])?
         fixture_git(root, ["tag", "new"])?
         for bad in ["", "*", "main:refs/heads/local", "-f", "HEAD", "main\0other", "../main", "main~1"] {
-            assert (try fetch_default(repo, bad)) is .Err(.FetchFailed(muster.Diagnostic { cause: .InvalidBranch, .. }))
+            assert (try fetch_default(repo, bad)) is .Err(.FetchFailed(muster.Diagnostic { cause: .Some(.InvalidBranch), .. }))
         }
         assert resolve_commit(local, "refs/remotes/origin/main")?.value == resolve_commit(local, "HEAD")?.value
         let tip = fetch_default(repo, "main")?

@@ -312,7 +312,7 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
         let status = child.close_exit() ?? .Unknown
         if !refs_still_current(repo, plan)? { return false }
         let failure: muster.ProcessFailure = if status is .Code { code: 0 } { .InvalidOutput } else { .Terminated(status) }
-        fail muster.Diagnostic { tool: .Git, failure, cause: .RefTransactionPrepareFailed }
+        fail muster.Diagnostic { tool: .Git, failure, cause: .Some(.RefTransactionPrepareFailed) }
     }
 
     // Always close stdin and reap, even on broken pipes. EOF also aborts
@@ -329,7 +329,7 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
     if !acknowledged || !(status is .Code { code: 0 }) {
         let failure: muster.ProcessFailure = if status is .Code { code: 0 } { .InvalidOutput } else { .Terminated(status) }
         let cause: muster.DiagnosticCause = if commit { .RefTransactionCommitFailed } else { .RefTransactionAbortFailed }
-        fail muster.Diagnostic { tool: .Git, failure, cause }
+        fail muster.Diagnostic { tool: .Git, failure, cause: .Some(cause) }
     }
     commit
 }
