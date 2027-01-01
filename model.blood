@@ -32,7 +32,7 @@ priv enum ColorChoice {
     Never,
 }
 
-pub fn ColorChoice.mode(choice: ColorChoice) -> std.sys.ColorMode {
+priv fn color_mode(choice: ColorChoice) -> std.sys.ColorMode {
     match choice {
         .Auto => .Auto,
         .Always => .Always,
@@ -50,7 +50,7 @@ priv enum CompletionShell {
     Fish,
 }
 
-pub fn CompletionShell.to_cli_shell(shell: CompletionShell) -> cli.Shell {
+priv fn cli_shell(shell: CompletionShell) -> cli.Shell {
     match shell {
         .Bash => .Bash,
         .Zsh => .Zsh,

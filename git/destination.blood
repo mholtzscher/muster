@@ -32,11 +32,11 @@ priv fn safe_planned_directory(path: str) -> bool
     for part in parts {
         if part.is_empty() || part == "." { continue }
         prefix = std.path.join(prefix, part)
-        match (try std.sys.Fs.lstat(prefix)) {
-            .Ok(info) => if info.kind != .Dir { return false },
-            .Err(e) if e.kind == .NotFound => return true,
-            .Err(e) => fail e,
+        let info = std.sys.Fs.lstat(prefix) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return true,
+            e => fail e,
         }
+        if info.kind != .Dir { return false }
     }
     true
 }

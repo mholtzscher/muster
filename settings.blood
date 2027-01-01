@@ -36,10 +36,7 @@ priv fn parse_bare(root: RootOptions) -> Vec<Options> needs { std.sys.Env, std.s
         }
     }
     if resolved.is_empty() {
-        let display = match loaded.path {
-            .Some(path) => path,
-            .None => "config.toml",
-        }
+        let display = loaded.path ?? "config.toml"
         fail .InvalidOptions("add an [org.example] or [user.octocat] table to $display to sync configured targets")
     }
     resolved
@@ -281,7 +278,7 @@ priv fn parse_color_choice(raw: str, label: str) -> std.sys.ColorMode fails { Ru
     let choice: ColorChoice = cli.Value.read([raw.clone()]) catch {
         cli.ValueError { .. } => fail .InvalidOptions("$label must be auto, always, or never"),
     }
-    choice.mode()
+    color_mode(choice)
 }
 
 priv fn toml_color(file: toml.Value) -> std.sys.ColorMode fails { RunError } {
@@ -294,7 +291,7 @@ priv fn toml_color(file: toml.Value) -> std.sys.ColorMode fails { RunError } {
 
 priv fn resolve_color(cli_value: Option<ColorChoice>, file: toml.Value) -> std.sys.ColorMode
     needs { std.sys.Env } fails { RunError } {
-    if cli_value is .Some(choice) { return choice.mode() }
+    if cli_value is .Some(choice) { return color_mode(choice) }
     let from_env = env_value("MUSTER_COLOR")?
     if from_env is .Some(v) {
         return parse_color_choice(v, "MUSTER_COLOR")?

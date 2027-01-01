@@ -59,10 +59,7 @@ priv fn resolve_config_source(cli_path: Option<str>) -> ConfigSource
         if path.is_empty() { fail .InvalidOptions("MUSTER_CONFIG must not be empty") }
         return .Explicit(move path)
     }
-    let path: Option<str> = match std.sys.config_dir() {
-        .Some(base) => .Some(std.path.join(base, "muster/config.toml")),
-        .None => .None,
-    }
+    let path = std.sys.config_dir().map { move base => std.path.join(base, "muster/config.toml") }
     .Default(move path)
 }
 

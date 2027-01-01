@@ -520,38 +520,39 @@ priv fn hook_status_name(hook: HookStatus) -> Option<str> {
     }
 }
 
+priv fn hook_detail(name: str, hook: HookStatus) -> Option<str> {
+    if hook is .Failed(err) { return .Some(hook_failure_text(name, err)) }
+    .None
+}
+
 priv fn json_repo_result(result: RepoResult) -> JsonRepoResult {
     let name = result.id.name().to_owned()
     let owner = result.id.owner().to_owned()
     match result.outcome {
-        .Cloned(hook) => {
-            let detail: Option<str> = match hook {
-                .Failed(err) => .Some(hook_failure_text("post-clone", err)),
-                _ => .None,
-            }
-            JsonRepoResult { name, owner, status: "cloned", hook: hook_status_name(hook), detail }
+        .Cloned(hook) => JsonRepoResult {
+            name,
+            owner,
+            status: "cloned",
+            hook: hook_status_name(hook),
+            detail: hook_detail("post-clone", hook),
         },
         .FastForwarded { commits, hook } => {
             let count: u64 = commits
-            let detail: Option<str> = match hook {
-                .Failed(err) => .Some(hook_failure_text("post-update", err)),
-                _ => .None,
-            }
             JsonRepoResult {
                 name,
                 owner,
                 status: "updated",
                 commits: .Some(count),
                 hook: hook_status_name(hook),
-                detail,
+                detail: hook_detail("post-update", hook),
             }
         },
-        .Reset(hook) => {
-            let detail: Option<str> = match hook {
-                .Failed(err) => .Some(hook_failure_text("post-update", err)),
-                _ => .None,
-            }
-            JsonRepoResult { name, owner, status: "reset", hook: hook_status_name(hook), detail }
+        .Reset(hook) => JsonRepoResult {
+            name,
+            owner,
+            status: "reset",
+            hook: hook_status_name(hook),
+            detail: hook_detail("post-update", hook),
         },
         .WouldClone => JsonRepoResult { name, owner, status: "would_clone" },
         .WouldFastForward { commits } => {
@@ -578,7 +579,7 @@ priv fn build_json_report(options: Options, report: Report) -> JsonReport {
     let counts = JsonCounts { filtered: report.filtered }
     let repositories: Vec<JsonRepoResult> = []
     for result in report.results {
-        if result.outcome.hook_failed() { counts.hook_failed += 1 }
+        if outcome_hook_failed(result.outcome) { counts.hook_failed += 1 }
         match result.outcome {
             .Cloned(_) => { counts.cloned += 1 },
             .FastForwarded { .. } => { counts.updated += 1 },
@@ -594,11 +595,11 @@ priv fn build_json_report(options: Options, report: Report) -> JsonReport {
         repositories.push(json_repo_result(result))
     }
     repositories.sort_by_key { entry => entry.name.clone() }
-    let target = options.target.login().to_owned()
+    let target = target_login(options.target).to_owned()
     let owner = if report.owner.is_empty() { target.clone() } else { report.owner.clone() }
     let matched = report.results.len()
     JsonReport {
-        kind: options.target.section(),
+        kind: target_section(options.target),
         target,
         owner,
         directory: options.directory.clone(),
@@ -615,9 +616,9 @@ priv fn build_json_report(options: Options, report: Report) -> JsonReport {
 }
 
 priv fn build_json_error_report(options: Options, err: RunError) -> JsonReport {
-    let target = options.target.login().to_owned()
+    let target = target_login(options.target).to_owned()
     JsonReport {
-        kind: options.target.section(),
+        kind: target_section(options.target),
         target: target.clone(),
         owner: target,
         directory: options.directory.clone(),

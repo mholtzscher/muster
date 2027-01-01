@@ -182,7 +182,7 @@ priv fn parse_args(args: [std.bytes.Bytes]) -> Parsed needs { std.sys.Env, std.s
 }
 
 priv fn run_completions(shell: CompletionShell) -> u8 needs { std.sys.Stdio } fails { RunError } {
-    let script = cli.complete(cli.describe<Command>(""), shell.to_cli_shell())
+    let script = cli.complete(cli.describe<Command>(""), cli_shell(shell))
     if script.ends_with("\n") {
         write_stdout(script)?
     } else {

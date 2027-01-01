@@ -412,7 +412,7 @@ test "JSON report encodes and decodes single-target and bare multi-target runs d
         },
         workers: 4,
         verbose: false,
-        hooks: Hooks.none(),
+        hooks: empty_hooks(),
         dry_run: true,
         json: true,
     }
