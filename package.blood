@@ -4,6 +4,7 @@ Package {
     entry: "muster.main"
     deps: [
         Dep { name: "toml", source: .Blood }
+        Dep { name: "ansi", source: .Blood }
     ]
     ffi: Ffi {}
 }

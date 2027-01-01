@@ -43,9 +43,8 @@ priv fn fetch_tip(path: str, branch: str) -> CommitId
 
 pub fn fetch_default(repo: LocalClone, branch: str) -> CommitId
     needs { std.sys.Process } fails { muster.RepoError } {
-    match (try fetch_tip(repo.path, branch)) {
-        .Ok(tip) => tip,
-        .Err(e) => fail .FetchFailed(e),
+    fetch_tip(repo.path, branch) catch {
+        e => fail .FetchFailed(e),
     }
 }
 
@@ -76,8 +75,7 @@ priv fn compare_tip(path: str, remote: CommitId) -> muster.Comparison
 
 pub fn compare(repo: LocalClone, remote: CommitId) -> muster.Comparison
     needs { std.sys.Process } fails { muster.RepoError } {
-    match (try compare_tip(repo.path, remote)) {
-        .Ok(result) => result,
-        .Err(e) => fail .CompareFailed(e),
+    compare_tip(repo.path, remote) catch {
+        e => fail .CompareFailed(e),
     }
 }

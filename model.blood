@@ -6,13 +6,13 @@ pub type CommitCount = u64 where self > 0
 @derive(std.Eq)
 priv enum Target { User(str), Org(str) }
 
-pub fn Target.login(target: Target) -> view str {
+priv fn target_login(target: Target) -> view str {
     match target {
         .User(name) | .Org(name) => name,
     }
 }
 
-pub fn Target.section(target: Target) -> str {
+priv fn target_section(target: Target) -> str {
     match target {
         .User(_) => "user",
         .Org(_) => "org",
@@ -75,10 +75,10 @@ pub enum Head { Unborn, Detached, Branch(Branch) }
 
 pub struct Branch {
     pub name: str,
-    pub tracking: Tracking,
+    pub tracking: Option<Tracking>,
 }
 
-pub enum Tracking { None, Other(str), Expected }
+pub enum Tracking { Other(str), Expected }
 
 @derive(Copy, std.Eq)
 pub enum TrackedChanges { Clean, Modified }
@@ -219,7 +219,7 @@ priv struct Hooks {
     priv post_update: Option<str>,
 }
 
-pub fn Hooks.none() -> Hooks {
+priv fn empty_hooks() -> Hooks {
     Hooks { post_clone: .None, post_update: .None }
 }
 
@@ -314,7 +314,7 @@ priv enum Outcome {
     Failed(RepoError),
 }
 
-pub fn Outcome.hook_failed(outcome: Outcome) -> bool {
+priv fn outcome_hook_failed(outcome: Outcome) -> bool {
     match outcome {
         .Cloned(.Failed(_)) => true,
         .FastForwarded { hook: .Failed(_), .. } => true,
@@ -323,10 +323,10 @@ pub fn Outcome.hook_failed(outcome: Outcome) -> bool {
     }
 }
 
-pub fn Outcome.is_error(outcome: Outcome) -> bool {
+priv fn outcome_is_error(outcome: Outcome) -> bool {
     match outcome {
         .Blocked(_) | .Failed(_) => true,
-        _ => outcome.hook_failed(),
+        _ => outcome_hook_failed(outcome),
     }
 }
 

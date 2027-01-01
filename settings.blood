@@ -48,8 +48,8 @@ priv fn section_entries(file: toml.Value, section: str) -> Vec<toml.Entry> fails
 priv fn resolve_options(move target: Target, move flags: SyncOptions,
     file: toml.Value) -> Options needs { std.sys.Env } fails { RunError } {
     let layers = ConfigLayers {
-        section: target.section(),
-        login: target.login().to_owned(),
+        section: target_section(target),
+        login: target_login(target).to_owned(),
     }
     resolve_options_with_layers(move target, move flags, file, mut layers)?
 }
@@ -58,15 +58,15 @@ priv fn resolve_options_with_layers(move target: Target, move flags: SyncOptions
     file: toml.Value, mut layers: ConfigLayers) -> Options needs { std.sys.Env } fails { RunError } {
     let directory = resolve_dir(flags.dir, file)?
     let workers_raw = resolve_workers(flags.workers, file)?
-    let verbose = resolve_verbose(toggle(flags.verbose, flags.no_verbose), file)?
+    let verbose = resolve_verbose(resolve_toggle(Toggle { positive: flags.verbose, negative: flags.no_verbose }), file)?
     let .Some(workers) = WorkerCount.check(workers_raw) else { fail .InvalidOptions("workers must be positive") }
     if !muster.identity.valid_owner(flags.login) { fail .InvalidOptions("invalid GitHub login") }
     let mode: Mode = if flags.clone_only { .CloneOnly } else if flags.force_update { .ForceUpdate } else { .Sync }
     if directory.is_empty() { fail .InvalidOptions("dir must not be empty") }
     let hooks = resolve_hooks(flags.post_clone, flags.post_update, flags.no_hooks, file, mut layers)?
     let filter = resolve_filter(FilterCli {
-        include_archived: toggle(flags.include_archived, flags.no_include_archived),
-        include_forks: toggle(flags.include_forks, flags.no_include_forks),
+        include_archived: resolve_toggle(Toggle { positive: flags.include_archived, negative: flags.no_include_archived }),
+        include_forks: resolve_toggle(Toggle { positive: flags.include_forks, negative: flags.no_include_forks }),
         visibility: flags.visibility,
         include: flags.include,
         exclude: flags.exclude,
@@ -240,7 +240,7 @@ priv fn resolve_one_hook(cli_value: Option<str>, env_name: str, key: str,
 
 priv fn resolve_hooks(post_clone_cli: Option<str>, post_update_cli: Option<str>, no_hooks: bool,
     file: toml.Value, mut layers: ConfigLayers) -> Hooks needs { std.sys.Env } fails { RunError } {
-    if no_hooks { return Hooks.none() }
+    if no_hooks { return empty_hooks() }
     let post_clone = resolve_one_hook(post_clone_cli, "MUSTER_POST_CLONE", "post_clone", file, mut layers)?
     let post_update = resolve_one_hook(post_update_cli, "MUSTER_POST_UPDATE", "post_update", file, mut layers)?
     Hooks { post_clone, post_update }
@@ -261,16 +261,16 @@ priv struct VisibilitySource {
 
 priv fn parse_visibility(source: VisibilitySource) -> VisibilityFilter fails { RunError } {
     let label = source.label.clone()
-    match VisibilityFilter.parse(source.raw) {
-        .Some(v) => v,
-        .None => fail .InvalidOptions("$label must be all, public, private, or internal"),
+    let .Some(v) = parse_visibility_filter(source.raw) else {
+        fail .InvalidOptions("$label must be all, public, private, or internal")
     }
+    v
 }
 
 priv fn checked_patterns(values: Vec<str>, message: str) -> Vec<GlobPattern> fails { RunError } {
     let patterns: Vec<GlobPattern> = []
     for value in values {
-        let pattern = GlobPattern.new(value) catch {
+        let pattern = compile_glob(value) catch {
             PatternError.Empty | PatternError.Invalid =>
                 fail .InvalidOptions(message.clone()),
         }

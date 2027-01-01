@@ -22,8 +22,8 @@ priv fn decide_checkout(repo: Repository, checkout: Checkout) -> CheckoutDecisio
             }
             match branch.tracking {
                 .None => .Block(.MissingUpstream),
-                .Other(name) => .Block(.UnexpectedUpstream(name.clone())),
-                .Expected => .Fetch,
+                .Some(.Other(name)) => .Block(.UnexpectedUpstream(name.clone())),
+                .Some(.Expected) => .Fetch,
             }
         },
     }

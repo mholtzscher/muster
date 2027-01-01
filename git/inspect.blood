@@ -19,11 +19,11 @@ priv fn matches_origin(id: muster.identity.RepoId, url: str) -> bool {
 
 priv fn entry_stat(path: str) -> Option<std.sys.Stat>
     needs { std.sys.Fs } fails { muster.RepoError } {
-    match (try std.sys.Fs.lstat(path)) {
-        .Ok(info) => .Some(info),
-        .Err(e) if e.kind is .NotFound => .None,
-        .Err(_) => fail .FilesystemFailed("cannot inspect path"),
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { .. } => fail .FilesystemFailed("cannot inspect path"),
     }
+    .Some(info)
 }
 
 priv fn entry_kind(path: str) -> Option<std.sys.FileKind>
@@ -93,11 +93,11 @@ priv fn linked_worktree_conflict(path: str) -> Option<muster.ConflictReason>
     needs { std.sys.Fs, std.sys.Process } {
     let dir = "$path/.git/worktrees"
     let invalid: Option<muster.ConflictReason> = .Some(.InvalidWorktreeMetadata)
-    match (try entry_kind(dir)) {
-        .Ok(.None) => return .None,
-        .Ok(.Some(.Dir)) => {},
-        _ => return invalid,
+    let info = std.sys.Fs.lstat(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { .. } => return invalid,
     }
+    if !(info.kind is .Dir) { return invalid }
     let .Ok(contents) = try std.sys.Fs.list_lossless(dir) else { return invalid }
     if !contents.invalid.is_empty() { return invalid }
     if contents.entries.is_empty() { return .None }
@@ -169,13 +169,12 @@ pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
             return .Conflict(.UnsafePath)
         }
     }
-    match (try identify_root(id, path, root_id, metadata_id)) {
-        .Ok(state) => state,
-        .Err(e) => fail .InspectFailed(e),
+    identify_root(id, path, root_id, metadata_id) catch {
+        e => fail .InspectFailed(e),
     }
 }
 
-priv fn branch_tracking(path: str, name: str) -> muster.Tracking
+priv fn branch_tracking(path: str, name: str) -> Option<muster.Tracking>
     needs { std.sys.Process } fails { muster.Diagnostic } {
     let .Some(remote) = config_values(path, "branch.$name.remote")? else { return .None }
     let .Some(merge) = config_values(path, "branch.$name.merge")? else { return .None }
@@ -186,12 +185,12 @@ priv fn branch_tracking(path: str, name: str) -> muster.Tracking
         } else {
             std.text.trim_view(merge)
         }
-        return .Other("$remote_name/$merge_name")
+        return .Some(.Other("$remote_name/$merge_name"))
     }
     let upstream = muster.checked_text(.Git, ["for-each-ref", "--format=%(upstream)",
         "refs/heads/$name"], path)?
-    if upstream != "refs/remotes/origin/$name\n" { return .Other(upstream.trim()) }
-    .Expected
+    if upstream != "refs/remotes/origin/$name\n" { return .Some(.Other(upstream.trim())) }
+    .Some(.Expected)
 }
 
 priv fn observe_checkout(path: str) -> muster.Checkout
@@ -218,8 +217,7 @@ priv fn observe_checkout(path: str) -> muster.Checkout
 
 pub fn checkout(repo: LocalClone) -> muster.Checkout
     needs { std.sys.Process } fails { muster.RepoError } {
-    match (try observe_checkout(repo.path)) {
-        .Ok(state) => state,
-        .Err(e) => fail .InspectFailed(e),
+    observe_checkout(repo.path) catch {
+        e => fail .InspectFailed(e),
     }
 }

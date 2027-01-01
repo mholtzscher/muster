@@ -30,9 +30,9 @@ test "checkout checks head and upstream before considering edits" {
     assert decide_checkout(repo, checkout) is .Block(.NonDefaultBranch { .. })
     repo.default_branch = .Some("main")
     assert decide_checkout(repo, checkout) is .Block(.MissingUpstream)
-    checkout.head = .Branch(Branch { name: "main", tracking: .Other("fork/main") })
+    checkout.head = .Branch(Branch { name: "main", tracking: .Some(.Other("fork/main")) })
     assert decide_checkout(repo, checkout) is .Block(.UnexpectedUpstream(_))
-    checkout.head = .Branch(Branch { name: "main", tracking: .Expected })
+    checkout.head = .Branch(Branch { name: "main", tracking: .Some(.Expected) })
     assert decide_checkout(repo, checkout) is .Fetch
 }
 

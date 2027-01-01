@@ -1,6 +1,6 @@
 namespace muster
 
-priv fn sample_result(move outcome: Outcome) -> RepoResult fails { muster.identity.IdentityError } {
+priv fn sample_result(move outcome: Outcome) -> RepoResult fails { muster.identity.Error } {
     sample_named_result("docs", move outcome)?
 }
 
@@ -265,12 +265,12 @@ test "filtered counts summarize empty, all-current and mixed reports" {
     assert render_summary(mixed) == "  1 current · 1 skipped · 2 filtered · 1 blocked · 1 failed\n  Completed in 0.0s"
 }
 
-priv fn sample_named_result(move name: str, move outcome: Outcome) -> RepoResult fails { muster.identity.IdentityError } {
+priv fn sample_named_result(move name: str, move outcome: Outcome) -> RepoResult fails { muster.identity.Error } {
     let id = muster.identity.RepoId.new("org", move name)?
     RepoResult { id, outcome }
 }
 
-priv fn layout_repo(move name: str) -> Repository fails { muster.identity.IdentityError } {
+priv fn layout_repo(move name: str) -> Repository fails { muster.identity.Error } {
     Repository { id: sample_named_result(move name, .Blocked(.StalePlan))?.id, default_branch: .None, archived: false, fork: false, visibility: .Public }
 }
 

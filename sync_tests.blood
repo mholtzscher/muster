@@ -1,6 +1,6 @@
 namespace muster
 
-priv fn blocked_inventory() -> Discovery fails { muster.identity.IdentityError } {
+priv fn blocked_inventory() -> Discovery fails { muster.identity.Error } {
     let repositories: Vec<Repository> = []
     for i in 0..19 {
         let id = muster.identity.RepoId.new("owner", "repo-$i")?
@@ -11,7 +11,7 @@ priv fn blocked_inventory() -> Discovery fails { muster.identity.IdentityError }
 
 priv fn blocked_options(directory: str, workers: WorkerCount) -> Options {
     Options { target: .Org("owner"), directory: directory.clone(), mode: .Sync,
-        filter: RepoFilter { include: [], exclude: [], include_archived: false, include_forks: true, visibility: .All }, workers, verbose: true, hooks: Hooks.none() }
+        filter: RepoFilter { include: [], exclude: [], include_archived: false, include_forks: true, visibility: .All }, workers, verbose: true, hooks: empty_hooks() }
 }
 
 // Existing directories without a .git make inspect return

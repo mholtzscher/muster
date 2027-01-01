@@ -105,7 +105,7 @@ test "fetch isolates default ref and compares rewritten history" {
             assert false
             return
         }
-        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Expected
+        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Some(.Expected)
         assert compare(repo, fetch_default(repo, "main")?)?.relation is .Current
         std.sys.write_text("$local/note", "untracked")?
         assert checkout(repo)?.changes is .Clean
@@ -135,6 +135,6 @@ test "fetch isolates default ref and compares rewritten history" {
         fixture_git(root, ["branch", "-m", "renamed"])?
         assert (try fetch_default(repo, "main")) is .Err(.FetchFailed(_))
         fixture_git(local, ["config", "--add", "branch.main.merge", "refs/heads/other"])?
-        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Other(_)
+        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Some(.Other(_))
     }
 }

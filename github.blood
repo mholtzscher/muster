@@ -98,8 +98,8 @@ priv fn parse_github_row(query: GithubQuery, row: GithubRow) -> Repository fails
     }
     let visibility = parse_row_visibility(query.route, row.visibility, row.is_private)?
     let id = muster.identity.RepoId.new(owner.clone(), row.name.clone()) catch {
-        muster.identity.IdentityError.InvalidOwner => fail github_invalid(.InvalidOwner),
-        muster.identity.IdentityError.InvalidName => fail github_invalid(.InvalidRepoName),
+        muster.identity.Error.InvalidOwner => fail github_invalid(.InvalidOwner),
+        muster.identity.Error.InvalidName => fail github_invalid(.InvalidRepoName),
     }
     let default_branch = parse_default_branch(row.default_branch)?
     Repository { id, default_branch, archived: row.archived, fork: row.fork, visibility }
@@ -111,11 +111,14 @@ priv fn same_repository(a: Repository, b: Repository) -> bool {
         a.visibility == b.visibility
 }
 
-priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
+priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository>
+    needs { std.sys.Random } fails { RunError } {
     let pages = github_pages(query, text)?
     if pages.is_empty() { fail github_invalid(.MissingPage) }
     let repos: Vec<Repository> = []
-    let seen: Map<str, u64> = Map.new()
+    let seen: std.SecureMap<str, u64> = std.SecureMap.new() catch {
+        std.sys.IoError { .. } => fail .InvalidOptions("could not initialize hash key"),
+    }
     for page in pages {
         if page.is_empty() && pages.len() > 1 { fail github_invalid(.EmptyPage) }
         for row in page {
@@ -124,7 +127,7 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
             if !repos.is_empty() && repos[0].id.owner() != repo.id.owner() {
                 fail github_invalid(.ConflictingEntries)
             }
-            if seen.lookup(key) is .Some(i) {
+            if seen.get_view_str(key) is .Some(i) {
                 if !same_repository(repos[i], repo) { fail github_invalid(.ConflictingEntries) }
                 continue
             }
@@ -150,7 +153,7 @@ priv fn github_account_error(diagnostic: Diagnostic) -> RunError {
     .DiscoveryFailed(diagnostic)
 }
 
-priv fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { RunError } {
+priv fn discover(target: Target) -> Discovery needs { std.sys.Process, std.sys.Random } fails { RunError } {
     for tool in [Tool.Gh, Tool.Git] {
         let _ = checked_text(tool, ["--version"], ".") catch {
             Diagnostic { tool, failure, cause } => {

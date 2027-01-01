@@ -15,7 +15,7 @@ priv fn lower_ascii(c: u32) -> u32 {
     if c >= 'A' && c <= 'Z' { c + 32 } else { c }
 }
 
-pub fn GlobPattern.new(raw: view str) -> GlobPattern fails { PatternError } {
+priv fn compile_glob(raw: view str) -> GlobPattern fails { PatternError } {
     if raw.is_empty() { fail .Empty }
     if raw.contains("\0") || raw.contains("\n") || raw.contains("\r") {
         fail .Invalid
@@ -40,7 +40,7 @@ priv fn name_char_len(name: view str, at: u64) -> u64 {
     std.text.decode_char(name, at).len
 }
 
-pub fn GlobPattern.matches(pattern: view GlobPattern, name: view str) -> bool {
+priv fn glob_matches(pattern: view GlobPattern, name: view str) -> bool {
     let pattern_len = pattern.chars.len()
     let name_len = name.len()
     let pattern_index: u64 = 0
@@ -76,7 +76,7 @@ pub fn GlobPattern.matches(pattern: view GlobPattern, name: view str) -> bool {
     pattern_index == pattern_len
 }
 
-pub fn VisibilityFilter.parse(raw: view str) -> Option<VisibilityFilter> {
+priv fn parse_visibility_filter(raw: view str) -> Option<VisibilityFilter> {
     if raw.eq_ignore_ascii_case("all") { return .Some(.All) }
     if raw.eq_ignore_ascii_case("public") { return .Some(.Public) }
     if raw.eq_ignore_ascii_case("private") { return .Some(.Private) }
@@ -84,7 +84,7 @@ pub fn VisibilityFilter.parse(raw: view str) -> Option<VisibilityFilter> {
     .None
 }
 
-pub fn VisibilityFilter.allows(filter: VisibilityFilter, visibility: Visibility) -> bool {
+priv fn visibility_allows(filter: VisibilityFilter, visibility: Visibility) -> bool {
     match filter {
         .All => true,
         .Public => visibility == .Public,
@@ -101,19 +101,19 @@ priv struct RepoFilter {
     priv visibility: VisibilityFilter,
 }
 
-pub fn RepoFilter.matches(filter: view RepoFilter, repo: view Repository) -> bool {
+priv fn filter_matches(filter: view RepoFilter, repo: view Repository) -> bool {
     if repo.archived && !filter.include_archived { return false }
     if repo.fork && !filter.include_forks { return false }
-    if !filter.visibility.allows(repo.visibility) { return false }
+    if !visibility_allows(filter.visibility, repo.visibility) { return false }
     let name = repo.id.name()
     if !filter.include.is_empty() {
         let included = for pattern in filter.include {
-            if pattern.matches(name) { break true }
+            if glob_matches(pattern, name) { break true }
         } else { false }
         if !included { return false }
     }
     for pattern in filter.exclude {
-        if pattern.matches(name) { return false }
+        if glob_matches(pattern, name) { return false }
     }
     true
 }
@@ -127,7 +127,7 @@ priv fn apply_filter(move repos: Vec<Repository>, filter: view RepoFilter) -> Fi
     let total = repos.len()
     let matched: Vec<Repository> = []
     for repo in move repos {
-        if filter.matches(repo) { matched.push(move repo) }
+        if filter_matches(filter, repo) { matched.push(move repo) }
     }
     FilteredRepositories { excluded: total - matched.len(), matched }
 }

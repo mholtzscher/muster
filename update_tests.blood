@@ -5,7 +5,7 @@ priv fn update_git(path: str, args: Vec<str>) -> str needs { std.sys.Process } f
 }
 
 priv fn update_fixture(path: str) -> LocalClone
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError, muster.identity.IdentityError, muster.RepoError } {
+    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, std.sys.IoError, muster.identity.Error, muster.RepoError } {
     update_git(path, ["init", "-q", "-b", "source"])?
     update_git(path, ["config", "user.email", "test@example.org"])?
     update_git(path, ["config", "user.name", "Test"])?
@@ -238,8 +238,13 @@ test "update reports the first blocker before probing the target" {
 }
 
 priv fn update_collisions(tree: str, others: str) -> muster.OverwriteSafety {
-    let check = CaseCheck { enabled: false, seen: Map.new(), issue: .None }
-    update_collisions_checked(tree, others, mut check)
+    provide { std.sys.Random.Fixed } {
+        let seen: std.SecureMap<str, str> = std.SecureMap.new() catch {
+            std.sys.IoError { .. } => return .Indeterminate(.TreeFailed),
+        }
+        let check = CaseCheck { enabled: false, seen, issue: .None }
+        update_collisions_checked(tree, others, mut check)
+    }
 }
 
 test "update distinguishes malformed trees and submodules" {
@@ -321,7 +326,7 @@ priv fn update_staged_target(repo: LocalClone, mut plan: muster.UpdatePlan, mess
 }
 
 priv fn update_assert_blocked(repo: LocalClone, plan: muster.UpdatePlan)
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic, muster.RepoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.Diagnostic, muster.RepoError } {
     assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
     assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
     assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?

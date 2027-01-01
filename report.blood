@@ -376,7 +376,7 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
     let failed: u64 = 0
     let hook_failed: u64 = 0
     for result in report.results {
-        if result.outcome.hook_failed() { hook_failed += 1 }
+        if outcome_hook_failed(result.outcome) { hook_failed += 1 }
         match result.outcome {
             .Cloned(_) => { cloned += 1 },
             .FastForwarded { .. } => { updated += 1 },
@@ -415,7 +415,7 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
 
 priv fn exit_status(report: Report) -> u8 {
     for result in report.results {
-        if result.outcome.is_error() { return 1 }
+        if outcome_is_error(result.outcome) { return 1 }
     }
     0
 }

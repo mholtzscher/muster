@@ -99,33 +99,25 @@ priv fn hook_args(move command: str, event: HookEvent) -> Vec<str> {
     args
 }
 
-// Drop CSI and OSC escape sequences byte-wise, before UTF-8 decoding.
-priv fn strip_ansi(bytes: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < bytes.len() {
-        if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 91 {
-            i += 2
-            while i < bytes.len() && bytes[i] >= 0x20 && bytes[i] <= 0x3f { i += 1 }
-            if i < bytes.len() && bytes[i] >= 0x40 && bytes[i] <= 0x7e { i += 1 }
-        } else if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 93 {
-            i += 2
-            while i < bytes.len() {
-                if bytes[i] == 7 {
-                    i += 1
-                    break
-                }
-                if bytes[i] == 10 || bytes[i] == 13 { break }
-                if bytes[i] == 27 {
-                    if i + 1 < bytes.len() && bytes[i + 1] == 92 { i += 2 }
-                    break
-                }
-                i += 1
+// Strip ANSI escape sequences per line boundary so an unterminated CSI or OSC
+// sequence never swallows later diagnostic lines.
+priv fn strip_ansi(bytes: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 10 || b == 13 {
+            if i > start {
+                let pending: ansi.Pending = .None
+                ansi.strip_into(bytes[start..i], mut pending, .All, mut out)
             }
-        } else {
-            out.push(bytes[i])
-            i += 1
+            out.push_byte(b)
+            start = i + 1
         }
+    }
+    if start < bytes.len() {
+        let pending: ansi.Pending = .None
+        ansi.strip_into(bytes[start..bytes.len()], mut pending, .All, mut out)
     }
     out
 }

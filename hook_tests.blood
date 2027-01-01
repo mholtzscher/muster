@@ -1,14 +1,14 @@
 namespace muster
 
-priv fn hook_repo() -> muster.identity.RepoId fails { muster.identity.IdentityError } {
+priv fn hook_repo() -> muster.identity.RepoId fails { muster.identity.Error } {
     muster.identity.RepoId.new("Owner", "project")?
 }
 
-priv fn cloned_event(path: str) -> HookEvent fails { muster.identity.IdentityError } {
+priv fn cloned_event(path: str) -> HookEvent fails { muster.identity.Error } {
     HookEvent.Cloned { repo: hook_repo()?, path: path.clone(), branch: .None }
 }
 
-priv fn updated_event(path: str) -> HookEvent fails { muster.identity.IdentityError } {
+priv fn updated_event(path: str) -> HookEvent fails { muster.identity.Error } {
     HookEvent.Updated {
         repo: hook_repo()?,
         path: path.clone(),
@@ -18,7 +18,7 @@ priv fn updated_event(path: str) -> HookEvent fails { muster.identity.IdentityEr
     }
 }
 
-priv fn reset_event(path: str) -> HookEvent fails { muster.identity.IdentityError } {
+priv fn reset_event(path: str) -> HookEvent fails { muster.identity.Error } {
     HookEvent.Reset {
         repo: hook_repo()?,
         path: path.clone(),
@@ -124,11 +124,15 @@ test "hook stderr strips OSC sequences terminated by ST" {
     assert tail == "ab"
 }
 
-test "hook stderr escapes control and bidi characters" {
+test "hook stderr escapes control and bidi characters and strips bare ESC" {
     let bytes = std.bytes.of_str("a\x07b\tc\u{202e}d\u{feff}e\x7ff\x1b")
     let (last, tail) = sanitize_hook_stderr(bytes.view_of())
-    assert last == "a\\u{0007}b\\tc\\u{202e}d\\u{feff}e\\u{007f}f\\u{001b}"
+    assert last == "a\\u{0007}b\\tc\\u{202e}d\\u{feff}e\\u{007f}f"
     assert tail == last
+    let resets = std.bytes.of_str("ok\x1bc\u{009b}31m-clean\n")
+    let (last2, tail2) = sanitize_hook_stderr(resets.view_of())
+    assert last2 == "ok-clean"
+    assert tail2 == "ok-clean"
 }
 
 test "hook stderr redacts credential-bearing lines" {
@@ -208,7 +212,7 @@ test "run_hook returns NotRun when the matching hook is not configured" {
         let hooks = Hooks { post_clone: .Some("pwd"), post_update: .None }
         assert run_hook(hooks, updated_event(dir)?) is .NotRun
         assert run_hook(hooks, reset_event(dir)?) is .NotRun
-        assert run_hook(Hooks.none(), cloned_event(dir)?) is .NotRun
+        assert run_hook(empty_hooks(), cloned_event(dir)?) is .NotRun
     }
 }
 

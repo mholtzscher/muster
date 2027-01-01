@@ -1,7 +1,7 @@
 namespace muster
 
 priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-    std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
+    std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let report = sync(options)?
     let summary = if progress_enabled() {
         summary_at_width(report, effective_columns())
@@ -13,7 +13,7 @@ priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Proc
 }
 
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-    std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
+    std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let args = std.os.args_bytes()
     let parsed = parse_args(args) catch {
         cli.Usage { message, code, .. } => {
@@ -35,17 +35,15 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
             for options in move targets {
                 if !first { write_stdout("\n")? }
                 first = false
-                match (try sync_and_report(options)) {
-                    .Ok(code) => {
-                        if code > status { status = code }
-                    },
-                    .Err(err) => {
+                let code = sync_and_report(options) catch {
+                    err => {
                         if err is .OutputFailed(_) { fail err }
-                        let text = "${options.target.login()}: ${render_run_error(err)}\n"
+                        let text = "${target_login(options.target)}: ${render_run_error(err)}\n"
                         write_stderr(text)?
-                        status = 2
+                        2
                     },
                 }
+                if code > status { status = code }
             }
             status
         },
@@ -55,9 +53,8 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, LiveTerminal, std.tasks.PoolTasks } {
-        match (try run()) {
-            .Ok(code) => code,
-            .Err(err) => {
+        run() catch {
+            err => {
                 write_stderr("${render_run_error(err)}\n") ?? ()
                 2
             },
