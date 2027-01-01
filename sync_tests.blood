@@ -23,7 +23,7 @@ priv fn prepare_blocked_destinations(directory: str) -> () needs { std.sys.Fs } 
 }
 
 test "sliding window collects each blocked destination once" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -47,7 +47,7 @@ test "sliding window collects each blocked destination once" {
 }
 
 test "coordinator stops and joins outstanding workers after output failure" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         // Blocked results are reported on stderr, so fail that write (via the
         // partial-write layer below) instead of breaking stdout.
         provide { std.sys.Stdio.Capture } {
@@ -67,7 +67,7 @@ test "coordinator stops and joins outstanding workers after output failure" {
 }
 
 test "progress reflects starts before the first completion" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -108,7 +108,7 @@ test "a partially written reset list is fatal" {
 }
 
 test "progress orders late start events by time and removes the finished index" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
             let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
@@ -133,7 +133,7 @@ test "progress orders late start events by time and removes the finished index" 
 }
 
 test "failed live progress write joins outstanding workers" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -149,7 +149,7 @@ test "failed live progress write joins outstanding workers" {
 }
 
 test "discovery reports output failure when the initial progress write fails" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
             let result = try discover_with_progress(.User("owner"), "owner", false)
             assert result is .Err(.OutputFailed(_))
