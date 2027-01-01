@@ -316,15 +316,6 @@ test "clone default remote" {
     }
 }
 
-test "grafts" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
-        defer std.r#test.TempDir.close(move tmp) ?? ()
-        let f = setup(tmp.path())?
-        f.forged("grafts")?
-    }
-}
-
 test "replace refs" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("muster-git")?
@@ -346,55 +337,6 @@ test "git destination" {
     }
 }
 
-test "closed stderr" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
-        defer std.r#test.TempDir.close(move tmp) ?? ()
-        let f = setup(tmp.path())?
-        let paths = f.pending()?
-        let before = f.states(paths)?
-        f.sync(["--force-update"], 2, ["WATCH=1"], ["org", "acme"], "https", true)?
-        assert !std.sys.Fs.exists("${f.home}/first-mutation")?
-        assert f.states(paths)? == before
-    }
-}
-
-test "replaced checkout" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
-        defer std.r#test.TempDir.close(move tmp) ?? ()
-        let f = setup(tmp.path())?
-        let paths = f.pending()?
-        let victim = paths[1]
-        let before = f.state(victim)?
-        f.os("cp", ["-a", victim.clone(), "replacement"])?
-        let out = f.sync(["--force-update", "--workers", "1"], 1, ["INJECT=swap", "VICTIM=$victim"])?
-        f.matches(out, r"blocked[[:space:]]+beta([^[:alnum:]_]|$).*stale")?
-        assert f.state("${f.home}/original")? == before
-        assert f.state(victim)? == before
-        assert f.head(paths[0])? == f.head(f.seed)?
-    }
-}
-
-test "reset order" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("muster-git")?
-        defer std.r#test.TempDir.close(move tmp) ?? ()
-        let f = setup(tmp.path())?
-        let paths = f.pending()?
-        let target = f.head(f.seed)?
-        let old = [f.head(paths[0])?, f.head(paths[1])?]
-        f.sync(["--force-update"], 0, ["WATCH=1"])?
-        let preview = read("${f.home}/first-mutation/preview")?
-        let names = ["alpha", "beta"]
-        for i in 0..2 {
-            let name = names[i]
-            f.matches(preview, "^[[:space:]]*$name[[:space:]]+main[[:space:]]+${old[i][0..7]}[a-f0-9]*[[:space:]]+->[[:space:]]+${target[0..7]}[a-f0-9]*[[:space:]]+1 local commit([^[:alnum:]_]|$)")?
-            assert f.head(paths[i])? == target
-        }
-    }
-}
-
 test "concurrent resets overlap within the worker bound" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("muster-git")?
@@ -407,18 +349,13 @@ test "concurrent resets overlap within the worker bound" {
         }
         f.sync()?
         let target = f.head(f.seed)?
-        let old: Vec<str> = []
         for path in paths {
             f.commit(path, "local", "local")?
-            old.push(f.head(path)?)
         }
-        // BARRIER holds each reset transaction open until a peer reset is
-        // inside its own, so finishing proves overlap; peak proves the bound.
-        f.sync(["--force-update", "--workers", "2"], 0, ["WATCH=1", "BARRIER=2"])?
-        let preview = read("${f.home}/first-mutation/preview")?
+        // BARRIER holds each reset open until a peer reset is running too,
+        // so finishing proves overlap and peak proves the concurrency bound.
+        f.sync(["--force-update", "--workers", "2"], 0, ["BARRIER=2"])?
         for i in 0..3 {
-            let name = names[i]
-            f.matches(preview, "^[[:space:]]*$name[[:space:]]+main[[:space:]]+${old[i][0..7]}[a-f0-9]*[[:space:]]+->[[:space:]]+${target[0..7]}[a-f0-9]*[[:space:]]+1 local commit([^[:alnum:]_]|$)")?
             assert f.head(paths[i])? == target
         }
         assert read("${f.home}/peak")? == "2"
@@ -520,7 +457,7 @@ test "discovery" {
     }
 }
 
-test "interrupted clone and replaced destination" {
+test "failed clone retries cleanly without disturbing existing clones" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
@@ -531,33 +468,10 @@ test "interrupted clone and replaced destination" {
         let new = f.add("new")?
         let interrupted = f.sync([], 1, ["INJECT=interrupt"])?
         f.matches(interrupted, r"failed[[:space:]]+new([^[:alnum:]_]|$)")?
-        assert read("$new/partial")? == "unfinished"
-        let partial = std.sys.Fs.lstat(new)?.inode
-        let retry = f.sync([], 1)?
-        f.matches(retry, r"blocked[[:space:]]+new([^[:alnum:]_]|$)")?
-        assert !f.log()?.contains("clone ")
-        assert std.sys.Fs.lstat(new)?.inode == partial
-        assert read("$new/partial")? == "unfinished"
-        f.os("mv", [new.clone(), "incomplete"])?
-        let orphan = "${f.owner}/.muster-abandoned"
-        std.sys.Fs.make_dir_all(orphan)?
-        write("$orphan/keep", "mine")?
+        assert !std.sys.Fs.exists(new)?
         f.sync()?
-        assert f.log()?.split("clone ").len() == 2
-        let published = f.state(new)?
-        f.sync()?
+        assert f.head(new)? == f.head(f.seed)?
         assert f.state(done)? == before
-        assert f.state(new)? == published
-        assert read("${f.home}/incomplete/partial")? == "unfinished"
-        assert read("$orphan/keep")? == "mine"
-        let race = f.add("race")?
-        let replaced = f.sync([], 1, ["INJECT=race", "FINAL=$race"])?
-        f.matches(replaced, r"failed[[:space:]]+race([^[:alnum:]_]|$)")?
-        let inode = std.sys.Fs.lstat(race)?.inode
-        assert read("${f.home}/inode")?.trim().starts_with("$inode ")
-        assert std.sys.Fs.list(race)?.len() == 1
-        assert read("$race/keep")? == "mine"
-        assert f.head("${f.home}/reserved")? == f.head(f.seed)?
     }
 }
 
@@ -647,7 +561,7 @@ test "checkout guards" {
         assert !std.sys.Fs.exists("$empty/tracked")?
         assert f.git(empty, ["branch", "--list"])? == ""
         f.rows.clear()
-        let names = ["dirty", "staged", "detached", "feature", "renamed", "wrong", "unset", "busy"]
+        let names = ["dirty", "staged", "detached", "feature", "renamed", "wrong", "localup", "unset", "busy"]
         let paths: Vec<str> = []
         for name in names {
             paths.push(f.add(name)?)
@@ -661,6 +575,9 @@ test "checkout guards" {
         f.git("$owner/detached", ["checkout", "--detach"])?
         f.git("$owner/feature", ["checkout", "-b", "work"])?
         f.git("$owner/wrong", ["config", "branch.main.merge", "refs/heads/other"])?
+        f.git("$owner/localup", ["branch", "origin/main"])?
+        f.git("$owner/localup", ["config", "branch.main.remote", "."])?
+        f.git("$owner/localup", ["config", "branch.main.merge", "refs/heads/origin/main"])?
         f.git("$owner/unset", ["branch", "--unset-upstream"])?
         write("$owner/busy/.git/MERGE_HEAD", "${f.head(f.seed)?}\n")?
         f.commit(f.seed, "advance", "remote")?
@@ -721,95 +638,67 @@ test "history and failed fetch" {
     }
 }
 
-test "force batch and stale plan" {
+test "force batch resets ahead repos while protecting dirty trees" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
-        let names = ["alpha", "beta", "gamma", "healthy", "modified"]
+        let names = ["alpha", "beta", "healthy", "modified"]
         for name in names {
             f.add(name)?
         }
         f.sync()?
-        let stale = "${f.owner}/gamma"
         let dirty = "${f.owner}/modified"
-        for name in ["alpha", "beta", "gamma", "modified"] {
+        for name in ["alpha", "beta", "modified"] {
             f.commit("${f.owner}/$name", "local", "local")?
         }
         write("$dirty/tracked", "mine")?
         let protected = f.state(dirty)?
-        let old = f.head(stale)?
         let tip = f.commit(f.seed, "remote", "remote")?
         for name in names {
             f.publish(name)?
         }
         f.add("zzlast")?
-        f.sync(["--force-update", "--workers", "1"], 1, ["INJECT=stale", "VICTIM=$stale"])?
+        let out = f.sync(["--force-update", "--workers", "1"], 1)?
         for name in ["alpha", "beta", "healthy", "zzlast"] {
             let path = "${f.owner}/$name"
             assert f.head(path)? == tip
             assert read("$path/tracked")? == "remote"
         }
-        assert std.sys.Fs.exists("${f.home}/injected")?
+        f.matches(out, r"blocked[[:space:]]+modified([^[:alnum:]_]|$)")?
         assert f.state(dirty)? == protected
-        assert f.head(stale)? == old
-        assert read("$stale/tracked")? == "late edit"
     }
 }
 
-test "collisions" {
+test "untracked collisions protect local files during fast-forward" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("muster-git")?
         defer std.r#test.TempDir.close(move tmp) ?? ()
         let f = setup(tmp.path())?
-        for suffix in ["0", "1"] {
-            f.rows.clear()
-            let base = f.git(f.seed, ["rev-list", "--max-parents=0", "HEAD"])?
-            f.git(f.seed, ["reset", "--hard", move base])?
-            let kinds = ["safe", "file", "ignored", "prefix", "directory", "symlink"]
-            let paths: Vec<str> = []
-            for kind in kinds {
-                paths.push(f.add("$kind$suffix")?)
-            }
-            f.sync()?
-            let flags: Vec<str> = []
-            if suffix == "1" {
-                flags.push("--force-update")
-                for path in paths {
-                    f.commit(path, "local")?
-                }
-            }
-            let safe = paths[0]
-            write("$safe/spare", "keep")?
-            write("$safe/scratch", "keep")?
-            write("${paths[1]}/incoming", "mine")?
-            write("${paths[2]}/ignored", "mine")?
-            write("${paths[3]}/folder", "mine")?
-            std.sys.Fs.make_dir_all("${paths[4]}/incoming")?
-            write("${paths[4]}/incoming/child", "mine")?
-            f.os("ln", ["-s", f.home.clone(), "${paths[5]}/folder"])?
-            std.sys.Fs.make_dir_all("${f.seed}/folder")?
-            write("${f.seed}/incoming", "new")?
-            write("${f.seed}/folder/leaf", "new")?
-            f.commit(f.seed, "incoming")?
-            write("${f.seed}/ignored", "new")?
-            f.git(f.seed, ["add", "-f", "ignored"])?
-            let tip = f.commit(f.seed, "ignored target")?
-            for kind in kinds {
-                f.publish("$kind$suffix")?
-            }
-            let blocked = paths.slice(1, paths.len())
-            let before = f.states(blocked)?
-            let out = f.sync(flags, 1)?
-            for i in 1..kinds.len() {
-                f.matches(out, "blocked[[:space:]]+${kinds[i]}$suffix([^[:alnum:]_]|$)")?
-            }
-            assert f.states(blocked)? == before
-            assert !std.sys.Fs.exists("${f.home}/leaf")?
-            assert f.head(safe)? == tip
-            for name in ["spare", "scratch"] {
-                assert read("$safe/$name")? == "keep"
-            }
+        let safe = f.add("safe")?
+        let file = f.add("file")?
+        let dir = f.add("directory")?
+        f.sync()?
+        write("$safe/spare", "keep")?
+        write("$safe/scratch", "keep")?
+        write("$file/incoming", "mine")?
+        std.sys.Fs.make_dir_all("$dir/incoming")?
+        write("$dir/incoming/child", "mine")?
+        write("${f.seed}/incoming", "new")?
+        let tip = f.commit(f.seed, "incoming")?
+        for name in ["safe", "file", "directory"] {
+            f.publish(name)?
+        }
+        let blocked: Vec<str> = [file.clone(), dir.clone()]
+        let before = f.states(blocked)?
+        let out = f.sync([], 1)?
+        for name in ["file", "directory"] {
+            f.matches(out, "failed[[:space:]]+$name([^[:alnum:]_]|$)")?
+        }
+        assert f.states(blocked)? == before
+        assert f.head(safe)? == tip
+        for name in ["spare", "scratch"] {
+            assert read("$safe/$name")? == "keep"
         }
     }
 }

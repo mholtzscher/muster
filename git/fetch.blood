@@ -7,38 +7,20 @@ priv fn resolve_commit(path: str, revision: str) -> CommitId
     let value = std.text.strip_suffix(raw, "\n") catch {
         NotFound { .. } => fail invalid_git(.InvalidCommitHash)
     }
-    if value.len() != 40 && value.len() != 64 {
-        fail invalid_git(.InvalidCommitHash)
-    }
-    for c in value.chars() {
-        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-            fail invalid_git(.InvalidCommitHash)
-        }
-    }
-    CommitId { value }
+    parse_commit_id(value)?
 }
 
 priv fn fetch_tip(path: str, branch: str) -> CommitId
     needs { std.sys.Process } fails { muster.Diagnostic } {
     let source = "refs/heads/$branch"
     let target = "refs/remotes/origin/$branch"
-    // Never let a branch introduce another destination or wildcard mapping.
     if branch.is_empty() || branch.starts_with("-") || branch == "HEAD" ||
         branch.contains("\0") || branch.contains(":") || branch.contains("*") {
         fail invalid_git(.InvalidBranch)
     }
-    let _ = muster.checked_text(.Git, ["check-ref-format", source.clone()], path) catch {
-        d => fail d.with_cause(.InvalidBranch),
-    }
-    if probe_git(path, ["symbolic-ref", "--quiet", target.clone()])?.is_some() {
-        fail invalid_git(.SymbolicTrackingRef)
-    }
-    // Empty refmap suppresses opportunistic updates from remote.origin.fetch.
-    let _ = muster.checked_text(.Git, ["fetch", "--no-auto-maintenance", "--no-tags", "--no-prune", "--no-prune-tags",
-        "--no-recurse-submodules", "--refmap=", "origin", "+$source:$target"], path)?
-    let tip = resolve_commit(path, "FETCH_HEAD")?
-    if resolve_commit(path, target)? != tip { fail invalid_git(.TrackingTipChanged) }
-    tip
+    let _ = muster.checked_text(.Git, ["fetch", "--no-auto-maintenance", "--no-tags", "--no-prune",
+        "--no-prune-tags", "--no-recurse-submodules", "--refmap=", "origin", "+$source:$target"], path)?
+    resolve_commit(path, target)?
 }
 
 pub fn fetch_default(repo: LocalClone, branch: str) -> CommitId
@@ -64,18 +46,17 @@ priv fn relation_from_counts(text: str) -> muster.Relation fails { muster.Diagno
     .Current
 }
 
-priv fn compare_tip(path: str, remote: CommitId) -> muster.Comparison
-    needs { std.sys.Process } fails { muster.Diagnostic } {
-    let local = resolve_commit(path, "HEAD")?
-    let counts = muster.checked_text(.Git, ["rev-list", "--left-right", "--count",
-        "${local.value}...${remote.value}", "--"], path)?
-    let relation = relation_from_counts(counts)?
-    muster.Comparison { local, remote: remote.clone(), relation }
-}
-
-pub fn compare(repo: LocalClone, remote: CommitId) -> muster.Comparison
+pub fn compare(repo: LocalClone, local: CommitId, remote: CommitId) -> muster.Comparison
     needs { std.sys.Process } fails { muster.RepoError } {
-    compare_tip(repo.path, remote) catch {
+    if local == remote {
+        return muster.Comparison { local: local.clone(), remote: remote.clone(), relation: .Current }
+    }
+    let counts = muster.checked_text(.Git, ["rev-list", "--left-right", "--count",
+        "${local.value}...${remote.value}", "--"], repo.path) catch {
         e => fail .CompareFailed(e),
     }
+    let relation = relation_from_counts(counts) catch {
+        e => fail .CompareFailed(e),
+    }
+    muster.Comparison { local: local.clone(), remote: remote.clone(), relation }
 }

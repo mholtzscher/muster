@@ -1,31 +1,12 @@
 #!/bin/sh
 printf '%s\n' "$*" >> "$HOME/git.log"
-# The coordinator writes the reset list to stderr before revalidating plans.
-if [ "$INJECT" = stale ] && grep -q gamma "$HOME/stderr" && mkdir "$HOME/injected" 2>/dev/null; then
-    printf 'late edit' > "$VICTIM/tracked"
-fi
-if [ "$INJECT" = swap ] && grep -q 'beta .* -> ' "$HOME/stderr" && mkdir "$HOME/injected" 2>/dev/null; then
-    mv "$VICTIM" "$HOME/original" && mv "$HOME/replacement" "$VICTIM" || exit 8
-fi
-# Snapshot stderr before the first mutating command, including worktree writes.
-if [ "$WATCH" = 1 ]; then
-    case " $* " in
-      *" read-tree -n "*|*" --dry-run "*) ;;
-      *" read-tree "*|*" update-ref "*|*" reset "*|*" checkout "*|*" restore "*)
-        if ( set -C; : > "$HOME/first-mutation.lock" ) 2>/dev/null; then
-            mkdir "$HOME/first-mutation" &&
-                cat "$HOME/stderr" > "$HOME/first-mutation/preview.$$" &&
-                mv "$HOME/first-mutation/preview.$$" "$HOME/first-mutation/preview" 2>>"$HOME/git.log" || exit 9
-        fi ;;
-    esac
-fi
 # Overlap barrier for concurrent resets. entered-<repo> is a stable latch
 # (never removed), so a peer releasing cannot make a waiter miss it; the
 # bounded poll fails distinctly instead of hanging. The peak live-marker
 # count sampled at entry (under lock) records the concurrency bound.
 if [ -n "$BARRIER" ]; then
     case " $* " in
-      *" update-ref --stdin "*)
+      *" reset --hard "*)
         name="${PWD##*/}"
         mkdir "$HOME/barrier-$name" "$HOME/entered-$name" 2>/dev/null
         i=0
@@ -43,23 +24,15 @@ if [ -n "$BARRIER" ]; then
             entered=0; for d in "$HOME"/entered-*; do if [ -d "$d" ]; then entered=$((entered + 1)); fi; done
             if [ "$entered" -ge "$BARRIER" ]; then break; fi
             i=$((i + 1))
-            if [ "$i" -ge 500 ]; then printf '%s\n' "$name" > "$HOME/barrier-timeout"; exit 9; fi
+            if [ "$i" -ge 500 ]; then printf '%s\n' "$name (wait)" > "$HOME/barrier-timeout"; exit 9; fi
             sleep 0.01
         done
         "$REAL" "$@"; s=$?; rmdir "$HOME/barrier-$name" 2>/dev/null; exit "$s" ;;
     esac
 fi
-case " $* " in
-  *" clone "*)
-    case "$INJECT" in
-      interrupt)
-        printf 'unfinished' > partial || exit 8
-        exit 7 ;;
-      race)
-        # Git inherits the reserved directory as cwd even after it moves.
-        mv "$FINAL" "$HOME/reserved" && mkdir "$FINAL" &&
-            printf 'mine' > "$FINAL/keep" &&
-            ls -di "$FINAL" > "$HOME/inode" || exit 8 ;;
+if [ "$INJECT" = interrupt ]; then
+    case " $* " in
+      *" clone "*) exit 7 ;;
     esac
-esac
+fi
 exec "$REAL" "$@"

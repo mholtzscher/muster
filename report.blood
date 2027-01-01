@@ -1,21 +1,20 @@
 namespace muster
 
-// Repository names and commit IDs are validated by their constructors.
-// Other display fields have a byte budget after escaping (two per line at most).
-priv fn visible(text: str) -> str {
-    if text.contains("@") || text.contains("=") { return "[redacted]" }
-    escaped_field(text)
+priv fn contains_secret(text: str) -> bool {
+    if text.contains("://") && text.contains("@") { return true }
+    let lowered = std.text.ascii_lower_str(text)
+    if lowered.contains("authorization:") || lowered.contains("bearer ") { return true }
+    text.contains("ghp_") || text.contains("gho_") || text.contains("ghu_") ||
+        text.contains("ghs_") || text.contains("ghr_") || text.contains("github_pat_")
 }
 
-// Git permits @ and = in ref names. Keep URL and token checks for all fields.
-priv fn visible_branch(text: str) -> str {
-    if text.contains(":") { return "[redacted]" }
-    escaped_field(text)
+// Single display sanitizer shared by report.blood and hook.blood.
+// A max_bytes of 0 is unbounded.
+priv fn sanitize_display(text: str, max_bytes: u64) -> str {
+    if contains_secret(text) { return "[redacted]" }
+    escape_display(text, max_bytes)
 }
 
-// Shared by escaped_field and hook.blood's sanitize_hook_line: printable
-// text survives; whitespace controls get short escapes and every other
-// control or bidi character becomes \u{xxxx}. A max_bytes of 0 is unbounded.
 priv fn escape_display(text: str, max_bytes: u64) -> str {
     let b = std.text.Builder.new()
     let i: u64 = 0
@@ -45,19 +44,20 @@ priv fn escape_display(text: str, max_bytes: u64) -> str {
     std.text.Builder.finish(move b)
 }
 
-priv fn escaped_field(text: str) -> str {
-    if text.contains("://") || text.contains("ghp_") || text.contains("github_pat_") {
-        return "[redacted]"
-    }
-    escape_display(text, 144)
+priv fn visible(text: str) -> str {
+    if text.contains("@") || text.contains("=") || text.contains("://") { return "[redacted]" }
+    sanitize_display(text, 144)
+}
+
+// Git permits @ and = in ref names.
+priv fn visible_branch(text: str) -> str {
+    if text.contains(":") { return "[redacted]" }
+    sanitize_display(text, 144)
 }
 
 priv fn visible_option_error(text: str) -> str {
-    if text.contains("@") || text.contains("=") || text.contains("://") ||
-        text.contains("ghp_") || text.contains("github_pat_") {
-        return "[redacted]"
-    }
-    escape_display(text, 512)
+    if text.contains("@") || text.contains("=") || text.contains("://") { return "[redacted]" }
+    sanitize_display(text, 512)
 }
 
 priv fn tool_name(tool: Tool) -> str {
@@ -94,20 +94,10 @@ priv fn diagnostic_cause_text(cause: DiagnosticCause) -> str {
         .InvalidDefaultBranch => "invalid default branch",
         .ConflictingEntries => "conflicting repository entries",
         .InvalidUtf8 => "invalid UTF-8 output",
-        .InvalidSymbolicHead => "invalid symbolic HEAD",
+        .InvalidStatusOutput => "invalid git status output",
         .InvalidCommitHash => "invalid commit hash",
         .InvalidBranch => "invalid branch name",
-        .SymbolicTrackingRef => "symbolic tracking ref",
-        .TrackingTipChanged => "tracking tip changed during fetch",
         .InvalidCommitCounts => "invalid commit counts",
-        .CloneVerificationFailed => "clone verification failed",
-        .PartialCheckout => "partial checkout on read-tree",
-        .CheckoutVerificationFailed => "checkout verification failed",
-        .RefsChangedAfterCheckout => "refs changed after checkout",
-        .CheckoutReplaced => "checkout replaced during update",
-        .RefTransactionPrepareFailed => "ref transaction prepare failed",
-        .RefTransactionCommitFailed => "ref transaction commit failed",
-        .RefTransactionAbortFailed => "ref transaction abort failed",
     }
 }
 
@@ -138,16 +128,14 @@ priv fn render_run_error(err: RunError) -> str {
     "error: $cause"
 }
 
-pub const CLONE_RETRY_HINT: str = "; inspect destination before retrying"
-
 priv fn failure_text(err: RepoError) -> str {
     match err {
         .InspectFailed(d) => "inspection failed (${diagnostic(d)})",
-        .CloneFailed(d) => "clone failed (${diagnostic(d)})${CLONE_RETRY_HINT}",
+        .CloneFailed(d) => "clone failed (${diagnostic(d)})",
         .FetchFailed(d) => "fetch failed (${diagnostic(d)})",
         .CompareFailed(d) => "comparison failed (${diagnostic(d)})",
-        .FastForwardFailed(d) => "fast-forward failed (${diagnostic(d)}); inspect index and worktree before retrying",
-        .ResetFailed(d) => "reset failed (${diagnostic(d)}); inspect index and worktree before retrying",
+        .FastForwardFailed(d) => "fast-forward failed (${diagnostic(d)})",
+        .ResetFailed(d) => "reset failed (${diagnostic(d)})",
         .FilesystemFailed(msg) => "filesystem error: ${visible(msg)}",
     }
 }
@@ -157,41 +145,6 @@ priv fn commit_text(n: CommitCount, qualifier: str = "") -> str {
     let noun = if count == 1 { "commit" } else { "commits" }
     if qualifier.is_empty() { return "$count $noun" }
     "$count $qualifier $noun"
-}
-
-priv fn safety_text(reason: SafetyReason) -> str {
-    match reason {
-        .IdentityChanged => "repository identity changed; rerun to recheck",
-        .GitDirFailed => "git rev-parse --git-dir failed; run git status",
-        .UnsupportedLayout => "nonstandard Git directory; unsupported",
-        .ListGitDirFailed => "cannot list .git directory; check permissions",
-        .Merge => "merge in progress; run git status",
-        .MergeMessage => "MERGE_MSG exists; run git status",
-        .CherryPick => "cherry-pick in progress; run git status",
-        .Revert => "revert in progress; run git status",
-        .Rebase => "rebase in progress; run git status",
-        .RebaseApply => "rebase or git am in progress; run git status",
-        .Bisect => "bisect in progress; run git bisect log",
-        .Sequencer => "Git sequence in progress; run git status",
-        .IndexLock => "index.lock exists; check for running Git operations",
-        .HeadLock => "HEAD.lock exists; check for running Git operations",
-        .SparseCheckoutEnabled => "core.sparseCheckout is enabled; sparse checkouts are unsupported",
-        .CaseAmbiguity(path) => "case-insensitive path ambiguity at ${visible(path)}; unsupported",
-        .NonAsciiPath(path) => "non-ASCII path at ${visible(path)}; unsupported for case-insensitive checkouts",
-        .ConfigFailed(setting) => "git config failed; check the value with git config --get ${setting.key()}",
-        .InvalidIndexEncoding => "git ls-files --stage returned a non-UTF-8 path",
-        .IndexFailed => "git ls-files --stage failed; run git status",
-        .UnsupportedIndex => "unsupported index entry; run git ls-files -v --stage",
-        .Submodule(path) => "submodule at ${visible(path)}; unsupported",
-        .TreeFailed => "git ls-tree failed; check that the target commit is available",
-        .InvalidTreeEncoding => "git ls-tree returned a non-UTF-8 path",
-        .MalformedTree => "malformed git ls-tree output",
-        .UnsupportedTree(path) => "unsupported tree entry at ${visible(path)}",
-        .ListingFailed => "git ls-files --others failed; check worktree permissions",
-        .ListingWarning => "git ls-files --others reported warnings; check permissions",
-        .InvalidListing => "git ls-files --others returned invalid UTF-8",
-        .ReadTreeFailed => "git read-tree dry run failed; run git status",
-    }
 }
 
 priv fn blocked_text(reason: BlockReason) -> str {
@@ -212,12 +165,8 @@ priv fn blocked_text(reason: BlockReason) -> str {
         .UnexpectedUpstream(name) => "unexpected upstream ${visible_branch(name)}",
         .Ahead(n) => commit_text(n, "local"),
         .Diverged { ahead, behind } => "${commit_text(ahead, "local")}, ${commit_text(behind, "remote")}",
-        .FileCollision(paths) => match paths.get_view(0) {
-            .Some(first) => "would overwrite ${visible(first)}",
-            .None => "would overwrite untracked files",
-        },
-        .IndeterminateSafety(why) => safety_text(why),
-        .StalePlan => "stale plan; rerun to recheck",
+        .OperationInProgress(kind) => "$kind in progress; run git status",
+        .DestinationExists => "destination already exists",
     }
 }
 
@@ -226,14 +175,9 @@ priv struct Output {
     interactive: bool,
     color: bool,
     stderr_color: bool = false,
-    usable_columns: u64,
     repo_width: u64,
     label_width: u64 = 10,
     quiet: bool = false,
-}
-
-priv fn effective_columns() -> u64 needs { Terminal } {
-    usable_columns(Terminal.columns())
 }
 
 priv fn repo_field_width(repositories: [Repository]) -> u64 {
@@ -246,53 +190,23 @@ priv fn repo_field_width(repositories: [Repository]) -> u64 {
 }
 
 priv fn render_header(output: Output, owner: str, repo_summary: str, worker_summary: str) -> str {
-    if !output.interactive { return "$owner · $repo_summary · $worker_summary\n" }
-    let header = "  $owner · $repo_summary · $worker_summary"
-    if std.text.str_width(header) <= output.usable_columns { return "$header\n" }
-    "  $owner\n  $repo_summary · $worker_summary\n"
-}
-
-// Repository IDs are ASCII. Prefer a hyphen when the name spans rows.
-priv fn append_name(mut line: str, name: str, width: u64, indent: str) -> () {
-    let start: u64 = 0
-    while width > 0 && name.len() - start > width {
-        let limit = start + width
-        let end = limit
-        while end > start && name.byte(end - 1) != 45 { end -= 1 }
-        if end <= start + 1 { end = limit }
-        line.push(name[start..end])
-        line.push("\n")
-        line.push(indent)
-        start = end
-    }
-    line.push(name[start..])
+    if output.interactive { return "  $owner · $repo_summary · $worker_summary\n" }
+    "$owner · $repo_summary · $worker_summary\n"
 }
 
 priv fn result_line(name: str, label: str, code: str, output: Output, detail: str) -> str {
     let label_col = std.num.max(output.label_width, label.len() + 2)
-    let prefix_width = 2 + label_col
-    let indent = std.text.repeat(" ", prefix_width)
     let line = "  "
     if output.color { line.push("\x1b[${code}m") }
     line.push(label)
     if output.color { line.push("\x1b[0m") }
     line.push(std.text.repeat(" ", label_col - label.len()))
-    // Permanent names may use the final cell reserved by the progress line.
-    let width = if output.interactive && output.usable_columns > prefix_width {
-        output.usable_columns + 1 - prefix_width
-    } else {
-        0
-    }
-    append_name(mut line, name, width, indent)
+    line.push(name)
     if detail.is_empty() { return line }
-    if !output.interactive {
-        line.push("  ")
-    } else if name.len() + 2 <= output.repo_width &&
-        prefix_width + output.repo_width + std.text.str_width(detail) <= output.usable_columns {
+    if output.interactive && name.len() + 2 <= output.repo_width {
         line.push(std.text.repeat(" ", output.repo_width - name.len()))
     } else {
-        line.push("\n")
-        line.push(indent)
+        line.push("  ")
     }
     line.push(detail)
     line
@@ -352,48 +266,11 @@ priv fn render_result(result: RepoResult, verbose: bool, output: Output) -> Opti
     .Some(line)
 }
 
-priv fn render_reset(repo: muster.identity.RepoId, plan: ResetPlan) -> str {
-    let old = plan.update.current_commit.value()
-    let target = plan.update.target_commit.value()
-    reset_line(repo, plan.update.branch, old, target, plan.commits_to_discard)
-}
-
-priv fn reset_line(repo: muster.identity.RepoId, branch: str, old: str, target: str, n: CommitCount) -> str {
-    "${repo.name()}  ${visible_branch(branch)}  ${old[..7]} -> ${target[..7]}  ${commit_text(n, "local")}"
-}
-
-priv fn wrap_summary_parts(parts: Vec<str>, usable_columns: u64) -> str {
-    let line = "  "
-    let used: u64 = 2
-    let first = true
-    for part in parts {
-        let part_width = std.text.str_width(part)
-        if first {
-            line.push(part)
-            used += part_width
-            first = false
-        } else if used + 3 + part_width <= usable_columns {
-            line.push(" · ")
-            line.push(part)
-            used += 3 + part_width
-        } else {
-            line.push("\n  ")
-            line.push(part)
-            used = 2 + part_width
-        }
-    }
-    line
-}
-
 priv fn count_if_present(mut parts: Vec<str>, n: u64, label: str) -> () {
     if n > 0 { parts.push("$n $label") }
 }
 
 priv fn render_summary(report: Report) -> str {
-    summary_at_width(report, std.u64.MAX)
-}
-
-priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
     let cloned: u64 = 0
     let updated: u64 = 0
     let reset: u64 = 0
@@ -445,8 +322,7 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
         count_if_present(mut parts, hook_failed, "hook failed")
     }
     let tenths = (report.elapsed_ns / 1000000 + 50) / 100
-    let summary = wrap_summary_parts(parts, usable_columns)
-    "$summary\n  Completed in ${tenths / 10}.${tenths % 10}s"
+    "  ${std.text.join(parts, " · ")}\n  Completed in ${tenths / 10}.${tenths % 10}s"
 }
 
 @derive(std.Json, std.Eq)

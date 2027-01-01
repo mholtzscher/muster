@@ -68,11 +68,11 @@ In `auto` mode, Muster follows [no-color.org](https://no-color.org/):
 ### Dry-run (`--dry-run` / `-n`)
 
 `--dry-run` runs GitHub discovery, repository filtering, local inspection,
-checkout status checks, `git fetch`, commit comparison, and overwrite-safety
-checks without creating `<dir>/<owner>`, cloning repositories, fast-forwarding
-or resetting branches, or running hooks. Planned mutations report `would clone`,
-`would update`, or `would reset`, exiting `0` when all planned actions are
-clean and `1` if any repository is blocked or fails inspection/fetch.
+checkout status checks, `git fetch`, and commit comparison without creating
+`<dir>/<owner>`, cloning repositories, fast-forwarding or resetting branches,
+or running hooks. Planned mutations report `would clone`, `would update`, or
+`would reset`, exiting `0` when all planned actions are clean and `1` if any
+repository is blocked or fails inspection/fetch.
 
 ### JSON (`--json`)
 
@@ -143,10 +143,9 @@ target. `--force-update` (`-f`) and per-run filter or hook command flags require
 an explicit `org` or `user` subcommand.
 
 Filter settings (`include_archived`, `include_forks`, `visibility`,
-`include`, and `exclude`) add one layer between the environment variable
-and the top-level `config.toml` key: the `[org.<login>]` or
-`[user.<login>]` table for the target. See [Filtering](#filtering) for the
-full order.
+`include`, and `exclude`) are configured via CLI flags and `config.toml`
+(including per-target `[org.<login>]` and `[user.<login>]` tables). See
+[Filtering](#filtering) for the full order.
 
 Hooks use a different precedence; see [Hooks](#hooks).
 
@@ -212,25 +211,22 @@ reads `1 cloned · 1 filtered`. If no repository matches, the header reads
 and Muster does not create `<dir>/<owner>`. Filtered repositories do not
 appear as `skipped` lines under `--verbose`.
 
-| Filter | Flag | Environment variable | `config.toml` key | Default |
-|---|---|---|---|---|
-| Archived repositories | `--include-archived` / `--no-include-archived` | `MUSTER_INCLUDE_ARCHIVED` | `include_archived` | `false` |
-| Forks | `--include-forks` / `--no-include-forks` | `MUSTER_INCLUDE_FORKS` | `include_forks` | `true` |
-| Visibility | `--visibility LEVEL` | `MUSTER_VISIBILITY` | `visibility` | `"all"` |
-| Include patterns | `--include PATTERN` (repeatable) | `MUSTER_INCLUDE` (comma-separated) | `include` | `[]` |
-| Exclude patterns | `--exclude PATTERN` (repeatable) | `MUSTER_EXCLUDE` (comma-separated) | `exclude` | `[]` |
+| Filter | Flag | `config.toml` key | Default |
+|---|---|---|---|
+| Archived repositories | `--include-archived` / `--no-include-archived` | `include_archived` | `false` |
+| Forks | `--include-forks` / `--no-include-forks` | `include_forks` | `true` |
+| Visibility | `--visibility LEVEL` | `visibility` | `"all"` |
+| Include patterns | `--include PATTERN` (repeatable) | `include` | `[]` |
+| Exclude patterns | `--exclude PATTERN` (repeatable) | `exclude` | `[]` |
 
 `--visibility` accepts `all`, `public`, `private`, or `internal` (ASCII case-insensitive).
-Set `MUSTER_INCLUDE` and `MUSTER_EXCLUDE` to comma-separated patterns, for
-example `MUSTER_EXCLUDE="*-old,scratch-*"`.
 
 Muster resolves each filter separately, in this order:
 
 1. The flag on the command line.
-2. The environment variable.
-3. The `[org.<login>]` or `[user.<login>]` table for the target.
-4. The top-level key in `config.toml`.
-5. The built-in default in the table above.
+2. The `[org.<login>]` or `[user.<login>]` table for the target.
+3. The top-level key in `config.toml`.
+4. The built-in default in the table above.
 
 A flag replaces the configured list for its own key. Passing `--include`
 does not clear `exclude`, and passing `--exclude` does not clear `include`.
@@ -247,7 +243,7 @@ include. An empty `include` list matches every repository; an empty
 To clear a configured list in `config.toml`, set `include = []` or
 `exclude = []` in the `[org.<login>]` or `[user.<login>]` table (or at the
 top level). To clear it for one run, pass a single `--include ""` or
-`--exclude ""`, or set `MUSTER_INCLUDE=""` or `MUSTER_EXCLUDE=""`.
+`--exclude ""`.
 
 ```toml
 include = ["docs-*"]
@@ -262,17 +258,17 @@ visibility = "private"
 
 Optional shell commands run after a repository is cloned or updated:
 
-- `--post-clone CMD`, `MUSTER_POST_CLONE`, or `post_clone` in
+- `--post-clone CMD` or `post_clone` in
   `config.toml` runs in each newly cloned repository.
-- `--post-update CMD`, `MUSTER_POST_UPDATE`, or `post_update` in
+- `--post-update CMD` or `post_update` in
   `config.toml` runs in each fast-forwarded or
   `--force-update` reset repository.
 - `--no-hooks` (command line only) skips configured hooks for one run.
 
 Hooks use this precedence, highest first: `--no-hooks`, CLI flag,
-environment variable, per-target `config.toml` setting (below), top-level
-`config.toml` setting, then none. Passing `""` at any layer disables
-lower-precedence hooks for that key.
+per-target `config.toml` setting (below), top-level `config.toml` setting,
+then none. Passing `""` at any layer disables lower-precedence hooks for
+that key.
 
 In `config.toml`, `[org.<login>]` and `[user.<login>]` tables can set
 `post_clone` or `post_update` to replace the global hook for that owner.
@@ -306,6 +302,5 @@ reported to stderr with the last sanitized stderr line (and the last 20
 sanitized lines, up to 4096 bytes, under `--verbose`), and Muster exits
 with status `1`.
 
-Muster only runs hooks you explicitly configure on the command line, in the
-environment, or in `config.toml`. It never executes scripts found inside
-cloned repositories.
+Muster only runs hooks you explicitly configure on the command line or in
+`config.toml`. It never executes scripts found inside cloned repositories.

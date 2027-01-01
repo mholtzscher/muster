@@ -5,7 +5,7 @@ priv fn sample_result(move outcome: Outcome) -> RepoResult fails { muster.identi
 }
 
 priv fn plain_output(color: bool) -> Output {
-    Output { interactive: false, color, usable_columns: 0, repo_width: 11 }
+    Output { interactive: false, color, repo_width: 11 }
 }
 
 priv fn render_plain_result(result: RepoResult, verbose: bool, color: bool) -> Option<str> {
@@ -23,7 +23,7 @@ test "empty, current and mixed summaries account for hidden skips" {
     report.results.push(sample_result(.FastForwarded { commits: 12, hook: .NotRun })?)
     report.results.push(sample_result(.Reset(.NotRun))?)
     assert exit_status(report) == 0
-    report.results.push(sample_result(.Blocked(.StalePlan))?)
+    report.results.push(sample_result(.Blocked(.DestinationExists))?)
     assert exit_status(report) == 1
     report.results.push(sample_result(.Failed(.FilesystemFailed("read")))?)
     assert render_summary(report) == "  1 cloned · 1 updated · 1 reset · 1 current · 2 skipped · 1 blocked · 1 failed\n  Completed in 8.4s"
@@ -74,41 +74,25 @@ test "diagnostic causes replace generic invalid output and pair with termination
     assert diagnostic(protocol) == "gh: invalid git_protocol setting"
     assert render_run_error(.DiscoveryFailed(protocol)) == "error: repository discovery failed (gh: invalid git_protocol setting)"
 
-    let clone_verify = Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(.CloneVerificationFailed) }
-    let clone_failed = sample_result(.Failed(.CloneFailed(clone_verify)))?
-    assert (render_plain_result(clone_failed, false, false) ?? "") == "  failed    docs  clone failed (git: clone verification failed); inspect destination before retrying"
+    let status_bad = Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(.InvalidStatusOutput) }
+    let inspect_failed = sample_result(.Failed(.InspectFailed(status_bad)))?
+    assert (render_plain_result(inspect_failed, false, false) ?? "") == "  failed    docs  inspection failed (git: invalid git status output)"
 
-    let checkout_verify = Diagnostic {
+    let bad_branch = Diagnostic {
         tool: .Git,
         failure: .Terminated(.Code { code: 1 }),
-        cause: .Some(.CheckoutVerificationFailed),
+        cause: .Some(.InvalidBranch),
     }
-    assert diagnostic(checkout_verify) == "git: checkout verification failed (exit code 1)"
-    let ff_failed = sample_result(.Failed(.FastForwardFailed(checkout_verify)))?
-    assert (render_plain_result(ff_failed, false, false) ?? "") == "  failed    docs  fast-forward failed (git: checkout verification failed (exit code 1)); inspect index and worktree before retrying"
-
-    let prepare_timeout = Diagnostic { tool: .Git, failure: .Timeout, cause: .Some(.RefTransactionPrepareFailed) }
-    assert diagnostic(prepare_timeout) == "git: ref transaction prepare failed (timed out)"
-
-    let terminated = Diagnostic { tool: .Git, failure: .Terminated(.Code { code: 1 }) }
-    assert terminated.with_cause(.PartialCheckout) == Diagnostic {
-        tool: .Git,
-        failure: .Terminated(.Code { code: 1 }),
-        cause: .Some(.PartialCheckout),
-    }
-    assert checkout_verify.with_cause(.PartialCheckout) == checkout_verify
-    let spawn = Diagnostic { tool: .Git, failure: .Spawn }
-    assert spawn.with_cause(.InvalidBranch) == spawn
+    assert diagnostic(bad_branch) == "git: invalid branch name (exit code 1)"
+    let ff_failed = sample_result(.Failed(.FastForwardFailed(Diagnostic { tool: .Git, failure: .Terminated(.Code { code: 1 }) })))?
+    assert (render_plain_result(ff_failed, false, false) ?? "") == "  failed    docs  fast-forward failed (git: exit code 1)"
 
     let causes: Vec<DiagnosticCause> = [
         .MalformedAccount, .InvalidActiveLogin, .InvalidGitProtocol, .MalformedPages,
         .MissingPage, .EmptyPage, .UnexpectedOwner, .InvalidVisibility, .InconsistentVisibility,
         .InvalidOwner, .InvalidRepoName, .InvalidDefaultBranch, .ConflictingEntries,
-        .InvalidUtf8, .InvalidSymbolicHead, .InvalidCommitHash, .InvalidBranch,
-        .SymbolicTrackingRef, .TrackingTipChanged, .InvalidCommitCounts,
-        .CloneVerificationFailed, .PartialCheckout, .CheckoutVerificationFailed,
-        .RefsChangedAfterCheckout, .CheckoutReplaced, .RefTransactionPrepareFailed,
-        .RefTransactionCommitFailed, .RefTransactionAbortFailed,
+        .InvalidUtf8, .InvalidStatusOutput, .InvalidCommitHash, .InvalidBranch,
+        .InvalidCommitCounts,
     ]
     for cause in causes {
         let text = diagnostic_cause_text(cause)
@@ -116,33 +100,23 @@ test "diagnostic causes replace generic invalid output and pair with termination
     }
 }
 
-test "escape controls and bound collision lines after escaping" {
-    let path = "é\n\x1b[2J\u{202e}"
-    for i in 0..1000 { path.push("\r") }
-    let blocked = sample_result(.Blocked(.FileCollision([path])))?
-    let line = render_plain_result(blocked, false, false) ?? ""
-    assert line.contains("é\\n\\u{001b}[2J\\u{202e}")
-    assert line.ends_with("...")
-    assert !line.contains("\n")
-    assert !line.contains("\x1b")
-    assert !line.contains("\u{202e}")
-    assert line.len() < 256
-    let empty_collision = sample_result(.Blocked(.FileCollision([])))?
-    assert (render_plain_result(empty_collision, false, false) ?? "") == "  blocked   docs  would overwrite untracked files"
+test "escape controls and bound display fields after escaping" {
+    let text = "é\n\x1b[2J\u{202e}"
+    for i in 0..1000 { text.push("\r") }
+    let err = render_run_error(.InvalidDestination(text))
+    assert err.contains("é\\n\\u{001b}[2J\\u{202e}")
+    assert err.ends_with("...")
+    assert !err.contains("\n")
+    assert !err.contains("\x1b")
+    assert !err.contains("\u{202e}")
+    assert err.len() < 256
 }
 
-test "branch punctuation survives mismatch and reset rendering" {
+test "branch displays remain bounded and diagnostics keep stricter redaction" {
     let result = sample_result(.Blocked(.NonDefaultBranch {
         current: "release@next", expected: "feature=x",
     }))?
     assert (render_plain_result(result, false, false) ?? "") == "  blocked   docs  on release@next, expected feature=x"
-    for branch in ["release@next", "feature=x"] {
-        let line = reset_line(result.id, branch, "a81fc230", "d932abc0", 1)
-        assert line == "docs  $branch  a81fc23 -> d932abc  1 local commit"
-    }
-}
-
-test "branch displays remain bounded and diagnostics keep stricter redaction" {
     let branch = "topic@\n\x1b\u{202e}"
     for i in 0..200 { branch.push("=") }
     let text = visible_branch(branch)
@@ -156,34 +130,11 @@ test "branch displays remain bounded and diagnostics keep stricter redaction" {
     assert visible("TOKEN=secret") == "[redacted]"
 }
 
-test "blocked updates explain safety checks and escape submodule paths" {
-    let result = sample_result(.Blocked(.IndeterminateSafety(.Merge)))?
-    assert (render_plain_result(result, false, false) ?? "") == "  blocked   docs  merge in progress; run git status"
-    assert safety_text(.MergeMessage) == "MERGE_MSG exists; run git status"
-    assert safety_text(.SparseCheckoutEnabled) == "core.sparseCheckout is enabled; sparse checkouts are unsupported"
-    assert safety_text(.IndexLock) == "index.lock exists; check for running Git operations"
-    assert safety_text(.ListingFailed) == "git ls-files --others failed; check worktree permissions"
-    assert safety_text(.Submodule("lib\nname")) == "submodule at lib\\nname; unsupported"
-    assert safety_text(.Submodule("https://secret@host")) == "submodule at [redacted]; unsupported"
-    let ambiguous = sample_result(.Blocked(.IndeterminateSafety(.CaseAmbiguity("Docs\n\x1b[2J"))))?
-    assert (render_plain_result(ambiguous, false, false) ?? "") == "  blocked   docs  case-insensitive path ambiguity at Docs\\n\\u{001b}[2J; unsupported"
-    let non_ascii = sample_result(.Blocked(.IndeterminateSafety(.NonAsciiPath("café\tpath"))))?
-    assert (render_plain_result(non_ascii, false, false) ?? "") == "  blocked   docs  non-ASCII path at café\\tpath; unsupported for case-insensitive checkouts"
-    assert safety_text(.NonAsciiPath("https://secret@host")) == "non-ASCII path at [redacted]; unsupported for case-insensitive checkouts"
-}
-
-test "non-UTF-8 paths identify the successful probe without printing filenames" {
-    let index = sample_result(.Blocked(.IndeterminateSafety(.InvalidIndexEncoding)))?
-    let tree = sample_result(.Blocked(.IndeterminateSafety(.InvalidTreeEncoding)))?
-    assert (render_plain_result(index, false, false) ?? "") == "  blocked   docs  git ls-files --stage returned a non-UTF-8 path"
-    assert (render_plain_result(tree, false, false) ?? "") == "  blocked   docs  git ls-tree returned a non-UTF-8 path"
-}
-
-test "config probe failures identify only the setting to inspect" {
-    let sparse = sample_result(.Blocked(.IndeterminateSafety(.ConfigFailed(.SparseCheckout))))?
-    let ignore = sample_result(.Blocked(.IndeterminateSafety(.ConfigFailed(.IgnoreCase))))?
-    assert (render_plain_result(sparse, false, false) ?? "") == "  blocked   docs  git config failed; check the value with git config --get core.sparseCheckout"
-    assert (render_plain_result(ignore, false, false) ?? "") == "  blocked   docs  git config failed; check the value with git config --get core.ignoreCase"
+test "blocked updates explain in-progress operations and destination conflicts" {
+    let merge = sample_result(.Blocked(.OperationInProgress("merge")))?
+    assert (render_plain_result(merge, false, false) ?? "") == "  blocked   docs  merge in progress; run git status"
+    let exists = sample_result(.Blocked(.DestinationExists))?
+    assert (render_plain_result(exists, false, false) ?? "") == "  blocked   docs  destination already exists"
 }
 
 priv fn sample_hook_failure(failure: ProcessFailure, last_line: str, stderr_tail: str) -> HookFailure {
@@ -259,7 +210,7 @@ test "filtered counts summarize empty, all-current and mixed reports" {
     let mixed = Report { results: [
         sample_result(.Skipped(.UpToDate))?,
         sample_result(.Skipped(.AlreadyCloned))?,
-        sample_result(.Blocked(.StalePlan))?,
+        sample_result(.Blocked(.DestinationExists))?,
         sample_result(.Failed(.FilesystemFailed("read")))?,
     ], filtered: 2, elapsed_ns: 0 }
     assert render_summary(mixed) == "  1 current · 1 skipped · 2 filtered · 1 blocked · 1 failed\n  Completed in 0.0s"
@@ -271,51 +222,19 @@ priv fn sample_named_result(move name: str, move outcome: Outcome) -> RepoResult
 }
 
 priv fn layout_repo(move name: str) -> Repository fails { muster.identity.Error } {
-    Repository { id: sample_named_result(move name, .Blocked(.StalePlan))?.id, default_branch: .None, archived: false, fork: false, visibility: .Public }
+    Repository { id: sample_named_result(move name, .Blocked(.DestinationExists))?.id, default_branch: .None, archived: false, fork: false, visibility: .Public }
 }
 
-priv fn tty_output(color: bool, usable_columns: u64, repo_width: u64) -> Output {
-    Output { interactive: true, color, usable_columns, repo_width }
+priv fn tty_output(color: bool, repo_width: u64) -> Output {
+    Output { interactive: true, color, repo_width }
 }
 
 test "terminal rows pad detail to the repository field end preserving status color" {
     let updated = sample_result(.FastForwarded { commits: 1, hook: .NotRun })?
-    assert (render_result(updated, false, tty_output(false, 79, 11)) ?? "") == "  updated   docs       1 commit"
-    assert (render_result(updated, false, tty_output(true, 79, 11)) ?? "") == "  \x1b[36mupdated\x1b[0m   docs       1 commit"
-    let reset = sample_result(.Reset(.Failed(sample_hook_failure(.Spawn, "", ""))))?
-    assert (render_result(reset, false, tty_output(false, 79, 11)) ?? "") == "  reset     docs       post-update failed (could not start)"
-}
-
-test "terminal rows move detail to the next indented line when it cannot fit the field" {
+    assert (render_result(updated, false, tty_output(false, 11)) ?? "") == "  updated   docs       1 commit"
+    assert (render_result(updated, false, tty_output(true, 11)) ?? "") == "  \x1b[36mupdated\x1b[0m   docs       1 commit"
     let long_name = sample_named_result("abcdefghij", .FastForwarded { commits: 1, hook: .NotRun })?
-    assert (render_result(long_name, false, tty_output(false, 79, 11)) ?? "") == "  updated   abcdefghij\n            1 commit"
-    let updated = sample_result(.FastForwarded { commits: 1, hook: .NotRun })?
-    assert (render_result(updated, false, tty_output(false, 31, 11)) ?? "") == "  updated   docs       1 commit"
-    assert (render_result(updated, false, tty_output(false, 30, 11)) ?? "") == "  updated   docs\n            1 commit"
-    let very_long = sample_named_result("a-very-long-repository-name-over-36-cells", .Blocked(.StalePlan))?
-    assert (render_result(very_long, false, tty_output(false, 79, 36)) ?? "") == "  blocked   a-very-long-repository-name-over-36-cells\n            stale plan; rerun to recheck"
-    // Fit uses display width (8 cells), not bytes (12).
-    assert result_line("docs", "blocked", "33", tty_output(false, 31, 11), "主题主题") == "  blocked   docs       主题主题"
-    assert result_line("docs", "blocked", "33", tty_output(false, 30, 11), "主题主题") == "  blocked   docs\n            主题主题"
-}
-
-test "terminal rows wrap long repository names at hyphens into column 13 at 44 columns" {
-    let name = "infrastructure-as-code-platform-production"
-    let cloned = sample_named_result(name.clone(), .Cloned(.NotRun))?
-    assert (render_result(cloned, false, tty_output(false, 43, 36)) ?? "") == "  cloned    infrastructure-as-code-platform-\n            production"
-    let blocked = sample_named_result(name.clone(), .Blocked(.StalePlan))?
-    assert (render_result(blocked, false, tty_output(false, 43, 36)) ?? "") == "  blocked   infrastructure-as-code-platform-\n            production\n            stale plan; rerun to recheck"
-    let plain_name = sample_named_result("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", .Cloned(.NotRun))?
-    assert (render_result(plain_name, false, tty_output(false, 43, 36)) ?? "") == "  cloned    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n            aaaaaaaa"
-    assert (render_result(cloned, false, tty_output(false, 12, 36)) ?? "") == "  cloned    infrastructure-as-code-platform-production"
-    let leading_name = "-"
-    for i in 0..40 { leading_name.push("a") }
-    let leading = sample_named_result(move leading_name, .Cloned(.NotRun))?
-    let first_line = "-"
-    for i in 0..31 { first_line.push("a") }
-    let rest = ""
-    for i in 0..9 { rest.push("a") }
-    assert (render_result(leading, false, tty_output(false, 43, 36)) ?? "") == "  cloned    $first_line\n            $rest"
+    assert (render_result(long_name, false, tty_output(false, 11)) ?? "") == "  updated   abcdefghij  1 commit"
 }
 
 test "repository field width clamps the longest matched name" {
@@ -332,36 +251,17 @@ test "repository field width clamps the longest matched name" {
     assert repo_field_width(repos) == 36
 }
 
-test "terminal headers indent and wrap whole metadata without truncating the owner" {
+test "headers indent on interactive terminals and stay single-line" {
     assert render_header(plain_output(false), "owner", "19 repositories", "4 workers") == "owner · 19 repositories · 4 workers\n"
-    assert render_header(tty_output(false, 79, 11), "owner", "19 repositories", "4 workers") == "  owner · 19 repositories · 4 workers\n"
-    assert render_header(tty_output(false, 20, 11), "owner", "19 repositories", "4 workers") == "  owner\n  19 repositories · 4 workers\n"
-    let owner = "a-very-long-organization-owner-name"
-    assert render_header(tty_output(false, 10, 11), owner, "19 repositories", "4 workers") == "  $owner\n  19 repositories · 4 workers\n"
-}
-
-test "terminal summaries wrap at group boundaries while plain summaries stay single-line" {
-    let report = Report { results: [
-        sample_result(.Cloned(.NotRun))?,
-        sample_result(.FastForwarded { commits: 12, hook: .NotRun })?,
-        sample_result(.Reset(.NotRun))?,
-        sample_result(.Skipped(.UpToDate))?,
-        sample_result(.Skipped(.AlreadyCloned))?,
-        sample_result(.Skipped(.UnbornBranch))?,
-        sample_result(.Blocked(.StalePlan))?,
-        sample_result(.Failed(.FilesystemFailed("read")))?,
-    ], filtered: 0, elapsed_ns: 8399999999 }
-    assert render_summary(report) == "  1 cloned · 1 updated · 1 reset · 1 current · 2 skipped · 1 blocked · 1 failed\n  Completed in 8.4s"
-    assert summary_at_width(report, 40) == "  1 cloned · 1 updated · 1 reset\n  1 current · 2 skipped · 1 blocked\n  1 failed\n  Completed in 8.4s"
-    assert summary_at_width(report, 79) == render_summary(report)
+    assert render_header(tty_output(false, 11), "owner", "19 repositories", "4 workers") == "  owner · 19 repositories · 4 workers\n"
 }
 
 test "dry-run outcomes render clear lines and summaries with clean exit status" {
     let would_clone = sample_named_result("alpha", .WouldClone)?
     let would_update = sample_named_result("beta", .WouldFastForward { commits: 3 })?
     let would_reset = sample_named_result("gamma", .WouldReset { commits_to_discard: 1 })?
-    let dry_plain = Output { interactive: false, color: false, usable_columns: 0, repo_width: 11, label_width: 14 }
-    let dry_color = Output { interactive: false, color: true, usable_columns: 0, repo_width: 11, label_width: 14 }
+    let dry_plain = Output { interactive: false, color: false, repo_width: 11, label_width: 14 }
+    let dry_color = Output { interactive: false, color: true, repo_width: 11, label_width: 14 }
     assert (render_result(would_clone, false, dry_plain) ?? "") == "  would clone   alpha"
     assert (render_result(would_clone, false, dry_color) ?? "") == "  \x1b[32mwould clone\x1b[0m   alpha"
     assert (render_result(would_update, false, dry_plain) ?? "") == "  would update  beta  3 commits"
@@ -372,7 +272,6 @@ test "dry-run outcomes render clear lines and summaries with clean exit status" 
         interactive: true,
         color: false,
         stderr_color: false,
-        usable_columns: 79,
         repo_width: 11,
         label_width: 14,
     }

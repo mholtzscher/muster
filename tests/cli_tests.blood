@@ -237,10 +237,6 @@ test "config defaults yield to environment and explicit flags" {
         assert invoke(home, args, "MUSTER_WORKERS=3", 0)?.contains("3 workers")
         let _ = invoke(home, args, "MUSTER_DIR=env", 0)?
         assert entries("$home/work/env/Team")? == ["docs", "legacy"]
-        let skipped = invoke(home, args, "MUSTER_INCLUDE_ARCHIVED=false", 0)?
-        assert !words(skipped).contains("skipped legacy archived")
-        assert skipped.contains("1 of 2 repositories")
-        assert skipped.contains("1 filtered")
 
         let flags: Vec<str> = ["org", "team", "--dir", "cli", "--workers", "5", "--no-verbose", "--no-include-archived"]
         let out = invoke(home, flags, "MUSTER_DIR=env", 0)?
@@ -519,11 +515,6 @@ test "per-target filter config, CLI override, and clearing configured exclude li
         assert clear_out.contains("2 filtered")
         assert entries("$home/work/org-clear/Team")? == ["api-client", "docs", "legacy"]
 
-        let (env_out, env_err) = invoke_both(home, ["org", "team", "--dir", "env-clear"], ["MUSTER_EXCLUDE="], 0)?
-        assert env_err.is_empty()
-        assert env_out.contains("Team · 3 of 5 repositories")
-        assert entries("$home/work/env-clear/Team")? == ["api-client", "docs", "legacy"]
-
         std.sys.write_text("$config_dir/config.toml", "[user.team]\ninclude_archived = true\ninclude_forks = false\nvisibility = 'public'\ninclude = ['docs', 'legacy', 'fork-*', 'secret-*']\nexclude = ['fork-*']\n")?
         let user_out = invoke(home, ["user", "team", "--dir", "user-dir"], "", 0)?
         assert user_out.contains("Team · 2 of 5 repositories")
@@ -660,8 +651,8 @@ test "terminal progress and color" {
             let checking_colored = false
             for part in out.split("\r") {
                 let rest = spinner_rest(strip_color(strip_erase_line(part)))
-                let is_checking = rest.starts_with("0/2 ·  ") ||
-                    rest.starts_with("1/2 ·  ")
+                let is_checking = rest.starts_with("0/2 · ") ||
+                    rest.starts_with("1/2 · ")
                 if !is_checking { continue }
                 checking_seen = true
                 if part.contains("\x1b[36m") { checking_colored = true }
@@ -687,49 +678,9 @@ priv fn terminal_output(home: str, command: str, extra: str) -> str
     strip_color(script_capture(darwin, args, extra, home)?)
 }
 
-test "terminal discovery clears the spinner before the header or error" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.new()?
-        defer tmp.close() ?? ()
-        let home = tmp.path()
-        setup(home, [])?
-        let command = "${tool("stty")} cols 80 && \"$$MUSTER_BIN\""
-        let out = terminal_output(home, "$command org anomalyco", "DELAY=4.25")?
-        let frames: Vec<str> = []
-        let unaged = false
-        let aged = false
-        for part in out.replace("\r", "\n").lines() {
-            let frame = strip_erase_line(part)
-            let rest = spinner_rest(frame)
-            if !rest.starts_with("discovering repositories · anomalyco") {
-                continue
-            }
-            if rest == "discovering repositories · anomalyco" { unaged = true }
-            if rest.contains("(3s)") || rest.contains("(4s)") { aged = true }
-            frames.push(move frame)
-        }
-        assert marks_changed(frames.view_of())
-        assert unaged && aged
-        assert out.contains("\r\x1b[2K  anomalyco · 0 repositories · 8 workers")
-        assert out.contains("No repositories found")
-
-        let err = terminal_output(home, "$command user anomalyco; test $$? -eq 2", "FAULT=exit")?
-        let discovery_seen = false
-        for part in err.split("\r") {
-            let rest = spinner_rest(strip_erase_line(part))
-            if rest.starts_with("discovering repositories · anomalyco") {
-                discovery_seen = true
-            }
-        }
-        assert discovery_seen
-        assert err.contains("\r\x1b[2Kerror: repository discovery failed")
-        assert !err.contains("Completed in")
-    }
-}
-
-priv fn terminal_frames(home: str, cols: u64, workers: u64, extra: str) -> Vec<str>
+priv fn terminal_frames(home: str, workers: u64, extra: str) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let command = "${tool("stty")} cols $cols && exec \"$$MUSTER_BIN\" org team --workers $workers"
+    let command = "exec \"$$MUSTER_BIN\" org team --workers $workers"
     let out = terminal_output(home, command, extra)?
     assert out.contains("Completed in")
     let frames: Vec<str> = []
@@ -739,9 +690,8 @@ priv fn terminal_frames(home: str, cols: u64, workers: u64, extra: str) -> Vec<s
         let fields = std.text.split_whitespace(frame)
         if fields.len() == 2 && fields[0] == "cloned" { completed.push(fields[1].clone()) }
         let rest = spinner_rest(frame)
-        if rest.is_empty() || rest.starts_with("discovering") { continue }
-        assert rest.starts_with("${completed.len()}/$workers ·  ")
-        assert std.text.str_width(frame) < cols
+        if rest.is_empty() { continue }
+        assert rest.starts_with("${completed.len()}/$workers · ")
         for name in completed { assert !frame.contains(name) }
         frames.push(move frame)
     }
@@ -755,9 +705,9 @@ test "active progress refreshes elapsed time while one clone remains" {
         defer tmp.close() ?? ()
         let home = tmp.path()
         seed(home, ["one"])?
-        let frames = terminal_frames(home, 80, 1, "CLONE_DELAY=5.5")?
+        let frames = terminal_frames(home, 1, "CLONE_DELAY=5.5")?
         let spinner_changed = marks_changed(frames.view_of())
-        let solo = "0/1 ·  one"
+        let solo = "0/1 · one"
         let last_age = 0u64
         let aged_updates = 0u64
         for frame in frames {
@@ -774,7 +724,7 @@ test "active progress refreshes elapsed time while one clone remains" {
     }
 }
 
-test "active progress keeps relative order and removes completed names" {
+test "active progress keeps relative order, caps displayed names, and removes completed names" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?
         defer tmp.close() ?? ()
@@ -782,42 +732,28 @@ test "active progress keeps relative order and removes completed names" {
         let names: Vec<str> = ["hearth", "skills", "obsidian", "terraform"]
         seed(home, names)?
         // The Git fixture holds all four clones until every worker has started.
-        let frames = terminal_frames(home, 100, 4, "LIMIT=4")?
+        let frames = terminal_frames(home, 4, "LIMIT=4")?
+        let saw_capped = false
         let previous: Vec<str> = []
-        let peak = 0u64
         for frame in frames {
             let rest = spinner_rest(frame)
-            let fields = rest.split(" ·  ")
+            if rest.ends_with(" +1 more") { saw_capped = true }
+            let fields = rest.split(" · ")
             assert fields.len() == 2
-            let current = fields[1].split(", ").map { label => label.split(" (")[0].clone() }
-            let count = current.len()
-            peak = std.num.max(peak, count)
-            let checked = if peak == 4 { 4u64 - count } else { 0 }
-            assert rest.starts_with("$checked/4 ·  ")
+            let body = fields[1].split(" +")[0].clone()
+            let current = body.split(", ").map { label => label.split(" (")[0].clone() }
+            assert current.len() <= 3
             let seen: Set<str> = Set.new()
             for name in current {
                 assert names.contains(name)
                 assert seen.insert(name.clone())
             }
-            // A late start event can insert an older worker anywhere in the list.
             let retained = previous.filter { name => current.contains(name) }
             assert retained == current.filter { name => previous.contains(name) }
             previous = current.clone()
         }
-        assert peak == 4
+        assert saw_capped
         assert previous.len() == 1
-    }
-}
-
-test "active progress fits a narrow terminal" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.new()?
-        defer tmp.close() ?? ()
-        let home = tmp.path()
-        let names: Vec<str> = ["hearth", "skills", "garden", "clouds"]
-        seed(home, names)?
-        let frames = terminal_frames(home, 30, 4, "LIMIT=4")?
-        assert frames.any { frame => spinner_rest(frame).starts_with("0/4 ·  ") && frame.ends_with(" +3 more") }
     }
 }
 
@@ -891,7 +827,7 @@ test "post-clone and post-update hooks run through the clone lifecycle" {
         force_args.push("--force-update")
         let (reset_out, reset_err) = invoke_both(home, force_args, [], 0)?
         assert reset_out.contains("1 reset")
-        assert reset_err.contains("Resetting 1 repository")
+        assert reset_err.is_empty()
         assert read_trimmed("$home/update-event")? == "reset"
         assert read_trimmed("$home/update-branch")? == "main"
         assert read_trimmed("$home/update-path")? == repo.clone()
@@ -994,13 +930,10 @@ test "hooks see scrubbed ambient environment" {
         recorder.push("printf '%s' \"$$MUSTER_NEW_COMMIT\" > $home/env-new; ")
         recorder.push("printf '%s' \"$$GIT_DIR\" > $home/env-gitdir; ")
         recorder.push("printf '%s' \"$$GIT_WORK_TREE\" > $home/env-gitwt; ")
-        recorder.push("printf '%s' \"$$GIT_INDEX_FILE\" > $home/env-gitindex; ")
-        recorder.push("printf '%s' \"$$MUSTER_POST_CLONE\" > $home/env-postclone; ")
-        recorder.push("printf '%s' \"$$MUSTER_POST_UPDATE\" > $home/env-postupdate")
+        recorder.push("printf '%s' \"$$GIT_INDEX_FILE\" > $home/env-gitindex")
         let extras: Vec<str> = ["GIT_DIR=/nonexistent", "GIT_WORK_TREE=/nonexistent", "GIT_INDEX_FILE=/nonexistent",
             "MUSTER_EVENT=stale", "MUSTER_OWNER=stale", "MUSTER_REPO=stale", "MUSTER_PATH=/nonexistent",
-            "MUSTER_BRANCH=stale", "MUSTER_OLD_COMMIT=stale", "MUSTER_NEW_COMMIT=stale",
-            "MUSTER_POST_CLONE=poison", "MUSTER_POST_UPDATE=poison"]
+            "MUSTER_BRANCH=stale", "MUSTER_OLD_COMMIT=stale", "MUSTER_NEW_COMMIT=stale"]
         let (out, err) = invoke_both(home, ["org", "team", "--post-clone", recorder], extras, 0)?
         assert out.contains("1 cloned")
         assert err.is_empty()
@@ -1016,8 +949,6 @@ test "hooks see scrubbed ambient environment" {
         assert read_trimmed("$home/env-gitdir")? == ""
         assert read_trimmed("$home/env-gitwt")? == ""
         assert read_trimmed("$home/env-gitindex")? == ""
-        assert read_trimmed("$home/env-postclone")? == ""
-        assert read_trimmed("$home/env-postupdate")? == ""
     }
 }
 

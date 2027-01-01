@@ -114,6 +114,7 @@ pub enum Head { Unborn, Detached, Branch(Branch) }
 
 pub struct Branch {
     pub name: str,
+    pub commit: muster.git.CommitId,
     pub tracking: Option<Tracking>,
 }
 
@@ -136,83 +137,15 @@ pub enum Relation {
     Diverged { ahead: CommitCount, behind: CommitCount },
 }
 
-@derive(Copy, std.Eq)
-pub enum CheckoutSetting { SparseCheckout, IgnoreCase }
-
-pub fn CheckoutSetting.key(setting: CheckoutSetting) -> str {
-    match setting {
-        .SparseCheckout => "core.sparseCheckout",
-        .IgnoreCase => "core.ignoreCase",
-    }
-}
-
-pub enum SafetyReason {
-    IdentityChanged,
-    GitDirFailed,
-    UnsupportedLayout,
-    ListGitDirFailed,
-    Merge,
-    MergeMessage,
-    CherryPick,
-    Revert,
-    Rebase,
-    RebaseApply,
-    Bisect,
-    Sequencer,
-    IndexLock,
-    HeadLock,
-    SparseCheckoutEnabled,
-    CaseAmbiguity(str),
-    NonAsciiPath(str),
-    ConfigFailed(CheckoutSetting),
-    IndexFailed,
-    InvalidIndexEncoding,
-    UnsupportedIndex,
-    Submodule(str),
-    TreeFailed,
-    InvalidTreeEncoding,
-    MalformedTree,
-    UnsupportedTree(str),
-    ListingFailed,
-    ListingWarning,
-    InvalidListing,
-    ReadTreeFailed,
-}
-
-pub enum OverwriteSafety {
-    Safe,
-    Collision(Vec<str>),
-    Indeterminate(SafetyReason),
-}
-
-priv enum InspectionDecision {
-    Clone,
-    InspectCheckout(muster.git.LocalClone),
-    Skip(SkipReason),
-    Block(BlockReason),
-}
-
-priv enum CheckoutDecision {
-    Fetch,
-    Skip(SkipReason),
-    Block(BlockReason),
-}
-
 pub struct UpdatePlan {
     pub branch: str,
     pub current_commit: muster.git.CommitId,
     pub target_commit: muster.git.CommitId,
 }
 
-pub struct ResetPlan {
-    pub update: UpdatePlan,
-    pub commits_to_discard: CommitCount,
-}
-
 priv enum Action {
-    Clone,
-    FastForward(UpdatePlan),
-    Reset(ResetPlan),
+    FastForward { plan: UpdatePlan, commits: CommitCount },
+    Reset { plan: UpdatePlan, commits_to_discard: CommitCount },
     Skip(SkipReason),
     Block(BlockReason),
 }
@@ -234,12 +167,9 @@ pub enum BlockReason {
     UnexpectedUpstream(str),
     Ahead(CommitCount),
     Diverged { ahead: CommitCount, behind: CommitCount },
-    FileCollision(Vec<str>),
-    IndeterminateSafety(SafetyReason),
-    StalePlan,
+    OperationInProgress(str),
+    DestinationExists,
 }
-
-pub enum ApplyResult { Applied, Blocked(BlockReason) }
 
 @derive(Copy, std.Eq)
 pub enum Tool { Gh, Git }
@@ -290,20 +220,10 @@ pub enum DiagnosticCause {
     InvalidDefaultBranch,
     ConflictingEntries,
     InvalidUtf8,
-    InvalidSymbolicHead,
+    InvalidStatusOutput,
     InvalidCommitHash,
     InvalidBranch,
-    SymbolicTrackingRef,
-    TrackingTipChanged,
     InvalidCommitCounts,
-    CloneVerificationFailed,
-    PartialCheckout,
-    CheckoutVerificationFailed,
-    RefsChangedAfterCheckout,
-    CheckoutReplaced,
-    RefTransactionPrepareFailed,
-    RefTransactionCommitFailed,
-    RefTransactionAbortFailed,
 }
 
 @derive(Copy, std.Eq)
@@ -311,13 +231,6 @@ pub struct Diagnostic {
     pub tool: Tool,
     pub failure: ProcessFailure,
     pub cause: Option<DiagnosticCause> = .None,
-}
-
-pub fn Diagnostic.with_cause(d: Diagnostic, cause: DiagnosticCause) -> Diagnostic {
-    if !(d.failure is .Spawn) && d.cause is .None {
-        return Diagnostic { cause: .Some(cause), ..d }
-    }
-    d
 }
 
 pub enum RunError {
@@ -338,11 +251,6 @@ pub enum RepoError {
     FastForwardFailed(Diagnostic),
     ResetFailed(Diagnostic),
     FilesystemFailed(str),
-}
-
-priv enum JobResult {
-    Complete(RepoResult),
-    PendingReset { repo: muster.git.LocalClone, plan: ResetPlan },
 }
 
 priv enum Outcome {
