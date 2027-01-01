@@ -336,6 +336,7 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
 
 priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> muster.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
+    if !update_identity(repo)? { return .Blocked(.StalePlan) }
     if std.sys.Fs.exists(std.path.join(repo.path, ".git/refs/heads/${plan.branch}.lock")) ?? true {
         return .Blocked(.StalePlan)
     }
