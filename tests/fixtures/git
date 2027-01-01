@@ -12,8 +12,10 @@ if [ "$WATCH" = 1 ]; then
     case " $* " in
       *" read-tree -n "*|*" --dry-run "*) ;;
       *" read-tree "*|*" update-ref "*|*" reset "*|*" checkout "*|*" restore "*)
-        if mkdir "$HOME/first-mutation" 2>/dev/null; then
-            cp "$HOME/stderr" "$HOME/first-mutation/preview" || exit 9
+        if ( set -C; : > "$HOME/first-mutation.lock" ) 2>/dev/null; then
+            mkdir "$HOME/first-mutation" &&
+                cat "$HOME/stderr" > "$HOME/first-mutation/preview.$$" &&
+                mv "$HOME/first-mutation/preview.$$" "$HOME/first-mutation/preview" 2>>"$HOME/git.log" || exit 9
         fi ;;
     esac
 fi
