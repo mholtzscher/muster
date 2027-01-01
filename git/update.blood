@@ -2,7 +2,7 @@ namespace muster.git
 
 pub fn fast_forward(repo: LocalClone, plan: muster.UpdatePlan) -> ()
     needs { std.sys.Process } fails { muster.RepoError } {
-    let _ = muster.checked_text(.Git, ["merge", "--ff-only", plan.target_commit.value.clone()], repo.path) catch {
+    let _ = muster.checked_text(.Git, ["merge", "--ff-only", "--no-squash", plan.target_commit.value.clone()], repo.path) catch {
         d => fail .FastForwardFailed(d),
     }
 }

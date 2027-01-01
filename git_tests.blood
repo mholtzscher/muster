@@ -140,3 +140,23 @@ test "checkout rejects local branch named origin/main and multi-valued merge con
         assert checkout(multi)?.head is .Branch(b3) && b3.tracking is .Some(.Other(_))
     }
 }
+
+test "inspect and checkout honor included local git config files" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close() ?? ()
+        let root = temp.path().clone()
+        let id = muster.identity.RepoId.new("org", "repo")?
+        fixture_git(root, ["init", "-b", "main"])?
+        fixture_commit(root, "base")?
+        fixture_git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])?
+        std.sys.write_text("$root/.git/extra.cfg",
+            "[remote \"origin\"]\n\turl = https://github.com/org/repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")?
+        fixture_git(root, ["config", "--local", "include.path", "extra.cfg"])?
+        let .MatchingClone(repo) = inspect(id, root)? else {
+            assert false
+            return
+        }
+        assert checkout(repo)?.head is .Branch(b) && b.tracking is .Some(.Expected)
+    }
+}

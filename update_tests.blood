@@ -49,6 +49,19 @@ test "fast_forward advances branch and preserves unrelated untracked files" {
     }
 }
 
+test "fast_forward advances branch even when branch.main.mergeOptions sets --squash" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let repo = update_fixture(tmp.path())?
+        let plan = update_fixture_plan(repo.path)?
+        update_git(repo.path, ["config", "branch.main.mergeOptions", "--squash"])?
+        fast_forward(repo, plan)?
+        assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.target_commit.value
+        assert update_git(repo.path, ["status", "--porcelain"])?.is_empty()
+    }
+}
+
 test "fast_forward refuses to overwrite colliding untracked files" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

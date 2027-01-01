@@ -129,7 +129,7 @@ pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
     let .Some(metadata) = entry_stat(dir)? else { return .Conflict(.NotRepository) }
     if !(metadata.kind is .Dir) { return .Conflict(.UnsafePath) }
     if entry_stat("$dir/HEAD")?.is_none() { return .Conflict(.UnsafePath) }
-    let raw = probe_git(path, ["config", "--local", "-z", "--get-regexp",
+    let raw = probe_git(path, ["config", "--local", "--includes", "-z", "--get-regexp",
         r"^(remote\.origin\.url|branch\..*\.(remote|merge))$"]) catch {
         e => fail .InspectFailed(e),
     }
