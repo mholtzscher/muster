@@ -6,20 +6,18 @@ priv fn github_fixture() -> str {
 
 test "github account lookup only suggests login for gh exit 4" {
     let auth = github_account_error(Diagnostic {
-        tool: .Gh, failure: .Terminated(.Code { code: 4 }), detail: "authentication required",
+        tool: .Gh, failure: .Terminated(.Code { code: 4 }),
     })
     assert auth is .AuthenticationFailed(_)
     let network = github_account_error(Diagnostic {
-        tool: .Gh, failure: .Terminated(.Code { code: 1 }), detail: "connection refused",
+        tool: .Gh, failure: .Terminated(.Code { code: 1 }),
     })
     let .DiscoveryFailed(d) = network else {
         assert false
         return
     }
-    assert d.tool is .Gh
-    assert d.failure is .Terminated(.Code { code: 1 })
-    assert d.detail == "connection refused"
-    let timeout = github_account_error(Diagnostic { tool: .Gh, failure: .Timeout, detail: "timeout" })
+    assert d == Diagnostic { tool: .Gh, failure: .Terminated(.Code { code: 1 }) }
+    let timeout = github_account_error(Diagnostic { tool: .Gh, failure: .Timeout })
     assert timeout is .DiscoveryFailed(_)
 }
 

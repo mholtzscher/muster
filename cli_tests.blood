@@ -132,8 +132,7 @@ test "preserve status and omit unsafe output" {
             assert false
             return
         }
-        assert d.detail.is_empty()
-        assert d.failure is .Terminated(actual) && actual == status
+        assert d == Diagnostic { tool: .Git, failure: .Terminated(status) }
     }
 }
 

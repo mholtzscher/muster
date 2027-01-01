@@ -1,17 +1,6 @@
 Lock {
   deps: [
     LockedDep {
-      name: "config"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.29"
-      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
-      hash: "blake3:60b627a3ed6d37c12329e9eb8a8f281cbe458cfc6757cd43daedfffacdb9870c"
-      path: "pkg/config"
-      deps: ["toml"]
-      caps: [.Env, .Fs]
-    }
-    LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

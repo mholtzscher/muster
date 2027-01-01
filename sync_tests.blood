@@ -23,7 +23,7 @@ priv fn prepare_blocked_destinations(directory: str) -> () needs { std.sys.Fs } 
 }
 
 test "sliding window collects each blocked destination once" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, FixedTerminal, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -47,7 +47,7 @@ test "sliding window collects each blocked destination once" {
 }
 
 test "coordinator stops and joins outstanding workers after output failure" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, FixedTerminal, std.tasks.PoolTasks } {
         // Blocked results are reported on stderr, so fail that write (via the
         // partial-write layer below) instead of breaking stdout.
         provide { std.sys.Stdio.Capture } {
@@ -67,7 +67,7 @@ test "coordinator stops and joins outstanding workers after output failure" {
 }
 
 test "progress reflects starts before the first completion" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -108,32 +108,30 @@ test "a partially written reset list is fatal" {
 }
 
 test "progress orders late start events by time and removes the finished index" {
-    provide { std.sys.Host, std.os.Libc } {
-        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
-            let inventory = blocked_inventory()?
-            let batch = Batch { results: [], resets: [] }
-            let active: Vec<ActiveRepo> = []
-            let channel = std.sync.Channel.new<WorkerEvent>(4)
-            let now = std.sys.Clock.now()
-            let _ = channel.send(.Started { index: 0, start_ns: now + 1, name: inventory.repositories[0].id.name().to_owned() })
-            let _ = channel.send(.Started { index: 1, start_ns: now, name: inventory.repositories[1].id.name().to_owned() })
-            let job = complete(inventory.repositories[1], .Blocked(.Conflict(.NotRepository)))
-            let _ = channel.send(.Finished { index: 1, job })
-            let received = try receive(mut batch, channel, 0, inventory.repositories.len(), mut active, true, plain_output(false))
-            std.sync.Channel.close(channel)
-            std.sync.Channel.release(move channel)
-            assert received.is_ok()
-            assert active.len() == 1 && active[0].index == 0
-            let progress_text = std.sys.Stdio.Capture.stdout_text()?
-            let first_at = progress_text.find("repo-1") ?? progress_text.len()
-            let second_at = progress_text.find_from("repo-0", first_at) catch { NotFound { .. } => progress_text.len() }
-            assert first_at < second_at
-        }
+    provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
+        let inventory = blocked_inventory()?
+        let batch = Batch { results: [], resets: [] }
+        let active: Vec<ActiveRepo> = []
+        let channel = std.sync.Channel.new<WorkerEvent>(4)
+        let now = std.sys.Clock.now()
+        let _ = channel.send(.Started { index: 0, start_ns: now + 1, name: inventory.repositories[0].id.name().to_owned() })
+        let _ = channel.send(.Started { index: 1, start_ns: now, name: inventory.repositories[1].id.name().to_owned() })
+        let job = complete(inventory.repositories[1], .Blocked(.Conflict(.NotRepository)))
+        let _ = channel.send(.Finished { index: 1, job })
+        let received = try receive(mut batch, channel, 0, inventory.repositories.len(), mut active, true, plain_output(false))
+        std.sync.Channel.close(channel)
+        std.sync.Channel.release(move channel)
+        assert received.is_ok()
+        assert active.len() == 1 && active[0].index == 0
+        let progress_text = std.sys.Stdio.Capture.stdout_text()?
+        let first_at = progress_text.find("repo-1") ?? progress_text.len()
+        let second_at = progress_text.find_from("repo-0", first_at) catch { NotFound { .. } => progress_text.len() }
+        assert first_at < second_at
     }
 }
 
 test "failed live progress write joins outstanding workers" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -149,7 +147,7 @@ test "failed live progress write joins outstanding workers" {
 }
 
 test "discovery reports output failure when the initial progress write fails" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
             let result = try discover_with_progress(.User("owner"), "owner", false)
             assert result is .Err(.OutputFailed(_))

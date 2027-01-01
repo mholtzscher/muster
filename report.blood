@@ -181,8 +181,8 @@ priv struct Output {
     repo_width: u64,
 }
 
-priv fn effective_columns() -> u64 needs { std.sys.Tty, std.os.Libc } {
-    usable_columns(terminal_columns())
+priv fn effective_columns() -> u64 needs { Terminal } {
+    usable_columns(Terminal.columns())
 }
 
 priv fn repo_field_width(repositories: [Repository]) -> u64 {

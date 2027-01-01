@@ -46,22 +46,21 @@ test "failure categories survive while untrusted stderr is omitted" {
     let d = Diagnostic {
         tool: .Git,
         failure: .Terminated(.Code { code: 7 }),
-        detail: "https://secret@github.com/\n\x1b[31m",
     }
-    let failed = sample_result(.Failed(.FetchFailed(d.clone())))?
+    let failed = sample_result(.Failed(.FetchFailed(d)))?
     assert (render_plain_result(failed, false, true) ?? "") == "  \x1b[31mfailed\x1b[0m    docs  fetch failed (git: exit code 7)"
     assert exit_status(Report { results: [failed], filtered: 0, elapsed_ns: 0 }) == 1
     d.tool = .Gh
     d.failure = .Terminated(.Signal { number: 9 })
-    assert render_run_error(.DiscoveryFailed(d.clone())) == "error: repository discovery failed (gh: signal 9)"
+    assert render_run_error(.DiscoveryFailed(d)) == "error: repository discovery failed (gh: signal 9)"
     d.failure = .Terminated(.Unknown)
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("unknown termination status")
+    assert render_run_error(.DiscoveryFailed(d)).contains("unknown termination status")
     d.failure = .Timeout
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("timed out")
+    assert render_run_error(.DiscoveryFailed(d)).contains("timed out")
     d.failure = .Spawn
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("could not start")
+    assert render_run_error(.DiscoveryFailed(d)).contains("could not start")
     d.failure = .Truncated
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("output truncated")
+    assert render_run_error(.DiscoveryFailed(d)).contains("output truncated")
     assert render_run_error(.AuthenticationFailed(d)).ends_with("Run `gh auth login` to authenticate.")
     assert !render_run_error(.InvalidDestination("https://secret@github.com")).contains("secret")
 }

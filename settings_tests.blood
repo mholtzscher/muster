@@ -713,3 +713,15 @@ test "bare sync validates winning settings for every target" {
         assert flagged.len() == 2 && flagged[0].verbose && flagged[1].verbose
     }
 }
+
+test "parse_bool accepts case-insensitive true false yes no 1 0 without trimming" {
+    for truthy in ["true", "TRUE", "True", "1", "yes", "YES", "Yes"] {
+        assert parse_bool(truthy) == .Some(true)
+    }
+    for falsy in ["false", "FALSE", "False", "0", "no", "NO", "No"] {
+        assert parse_bool(falsy) == .Some(false)
+    }
+    for invalid in ["", "on", "off", "t", "f", "2", " true", "true ", " false "] {
+        assert parse_bool(invalid) is .None
+    }
+}

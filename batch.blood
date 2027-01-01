@@ -27,7 +27,7 @@ priv struct ActiveRepo {
 }
 
 priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, output: Output)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
     let protocol = inventory.protocol
     let items: Vec<Work> = []
     for repo in inventory.repositories {
@@ -40,7 +40,7 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, out
 // the coordinator owns progress rendering and all result output. On an
 // output failure it schedules nothing new, then joins every started worker.
 priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, output: Output)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
     let total = items.len()
     if total == 0 { return }
     let max_workers: u64 = options.workers
@@ -86,7 +86,7 @@ priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, output:
 
 priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
     checked: u64, total: u64, mut active: Vec<ActiveRepo>, verbose: bool, output: Output)
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
+    needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
     loop {
         let item = wait_for_check(channel, checked, total, active, output.color)?
         match item {
@@ -108,16 +108,14 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
 }
 
 priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, output: Output)
-    needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { RunError } {
+    needs { std.sys.Stdio, Terminal } fails { RunError } {
     let current = output
     if current.interactive { current.usable_columns = effective_columns() }
     if render_result(result, verbose, current) is .Some(line) {
         if result.outcome.is_error() {
-            std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch {
-                std.sys.IoError { .. } => fail .OutputFailed("could not write to stderr"),
-            }
+            write_stderr("$line\n")?
         } else {
-            stdout("$line\n")?
+            write_stdout("$line\n")?
         }
     }
     batch.results.push(move result)
@@ -147,7 +145,7 @@ priv fn reset_repo(move pending: Pending, hooks: Hooks) -> RepoResult
 }
 
 priv fn apply_resets(mut batch: Batch, options: Options, output: Output)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
     let count = batch.resets.len()
     if count == 0 { return }
     let noun = if count == 1 { "repository" } else { "repositories" }
@@ -169,7 +167,5 @@ priv fn apply_resets(mut batch: Batch, options: Options, output: Output)
 
 priv fn write_reset_list(bytes: [u8]) -> ()
     needs { std.sys.Stdio } fails { RunError } {
-    std.sys.Stdio.write_err_bytes_no_sigpipe(bytes) catch {
-        std.sys.IoError { .. } => fail .OutputFailed("could not write reset list to stderr"),
-    }
+    write_stderr(bytes, "could not write reset list to stderr")?
 }

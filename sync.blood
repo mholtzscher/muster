@@ -2,7 +2,7 @@ namespace muster
 
 pub fn sync(options: Options) -> Report
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-        std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks }
+        std.sys.Clock, Terminal, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
     let progress = progress_enabled()
@@ -29,7 +29,7 @@ pub fn sync(options: Options) -> Report
         usable_columns: if progress { effective_columns() } else { 0 },
         repo_width: if progress { repo_field_width(matched.repositories) } else { 11 },
     }
-    stdout(render_header(output, owner, repo_summary, "$count $workers"))?
+    write_stdout(render_header(output, owner, repo_summary, "$count $workers"))?
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, matched, options, output)?
     apply_resets(mut batch, options, output)?
@@ -120,14 +120,8 @@ priv fn complete(repo: Repository, move outcome: Outcome) -> JobResult {
     .Complete(RepoResult { id: repo.id.clone(), outcome })
 }
 
-priv fn stdout(text: str) needs { std.sys.Stdio } fails { RunError } {
-    std.sys.Stdio.write_out(text) catch {
-        std.sys.IoError { .. } => fail .OutputFailed("could not write to stdout"),
-    }
-}
-
 priv fn discover_with_progress(target: Target, login: str, color: bool) -> Discovery
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
     let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
     let display = start_progress(phase, color)?
     let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)

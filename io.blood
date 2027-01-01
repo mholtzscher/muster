@@ -1,0 +1,14 @@
+namespace muster
+
+priv fn write_stdout(text: str) -> () needs { std.sys.Stdio } fails { RunError } {
+    std.sys.Stdio.write_out_no_sigpipe(text) catch {
+        std.sys.IoError { .. } => fail .OutputFailed("could not write to stdout"),
+    }
+}
+
+priv fn write_stderr(bytes: [u8], msg: str = "could not write to stderr") -> ()
+    needs { std.sys.Stdio } fails { RunError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe(bytes) catch {
+        std.sys.IoError { .. } => fail .OutputFailed(msg.clone()),
+    }
+}

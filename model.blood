@@ -188,10 +188,10 @@ pub enum BlockReason {
 
 pub enum ApplyResult { Applied, Blocked(BlockReason) }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum Tool { Gh, Git }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum ProcessFailure {
     Spawn,
     Terminated(std.sys.Exit),
@@ -221,10 +221,10 @@ pub enum HookStatus {
     Failed(HookFailure),
 }
 
+@derive(Copy, std.Eq)
 pub struct Diagnostic {
     pub tool: Tool,
     pub failure: ProcessFailure,
-    pub detail: str,
 }
 
 pub enum RunError {

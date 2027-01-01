@@ -3,7 +3,6 @@ Package {
     version: "0.10.0" // x-release-please-version
     entry: "muster.main"
     deps: [
-        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "toml", source: .Blood }
     ]
     ffi: Ffi {}
