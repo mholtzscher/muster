@@ -43,8 +43,8 @@ priv fn github_query(target: Target, login: str) -> GithubQuery {
     }
 }
 
-priv fn github_invalid() -> RunError {
-    .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput })
+priv fn github_invalid(cause: DiagnosticCause) -> RunError {
+    .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput, cause })
 }
 
 priv fn same_visibility(a: Visibility, b: Visibility) -> bool {
@@ -72,14 +72,14 @@ priv fn github_pages(query: GithubQuery, text: str) -> Vec<Vec<GithubRow>> fails
         let pages: Vec<Vec<GithubRow>> = []
         for line in text.lines() {
             let page = std.json.decode<Vec<GithubRow>>(line) catch {
-                std.json.Bad { .. } => fail github_invalid()
+                std.json.Bad { .. } => fail github_invalid(.MalformedPages)
             }
             pages.push(page)
         }
         return pages
     }
     std.json.decode<Vec<Vec<GithubRow>>>(text) catch {
-        std.json.Bad { .. } => fail github_invalid()
+        std.json.Bad { .. } => fail github_invalid(.MalformedPages)
     }
 }
 
@@ -88,24 +88,24 @@ priv fn parse_row_visibility(route: GithubRoute, raw: str, is_private: Option<bo
         "public" => .Public,
         "private" => .Private,
         "internal" => .Internal,
-        _ => fail github_invalid(),
+        _ => fail github_invalid(.InvalidVisibility),
     }
     if route is .UserGraphql && visibility is .Internal {
-        fail github_invalid()
+        fail github_invalid(.InvalidVisibility)
     }
     if is_private is .Some(flag) && flag != !(visibility is .Public) {
-        fail github_invalid()
+        fail github_invalid(.InconsistentVisibility)
     }
     visibility
 }
 
 priv fn parse_default_branch(raw: str) -> Option<str> fails { RunError } {
     let branch = std.json.decode<Option<str>>(raw) catch {
-        std.json.Bad { .. } => fail github_invalid()
+        std.json.Bad { .. } => fail github_invalid(.InvalidDefaultBranch)
     }
     if branch is .Some(name) {
         if name.is_empty() || name.contains("\0") || name.contains("\n") || name.contains("\r") {
-            fail github_invalid()
+            fail github_invalid(.InvalidDefaultBranch)
         }
     }
     branch
@@ -114,12 +114,12 @@ priv fn parse_default_branch(raw: str) -> Option<str> fails { RunError } {
 priv fn parse_github_row(query: GithubQuery, row: GithubRow) -> Repository fails { RunError } {
     let owner = row.owner.login
     if !owner.eq_ignore_ascii_case(query.owner) {
-        fail github_invalid()
+        fail github_invalid(.UnexpectedOwner)
     }
     let visibility = parse_row_visibility(query.route, row.visibility, row.is_private)?
     let id = muster.identity.RepoId.new(owner.clone(), row.name.clone()) catch {
-        muster.identity.IdentityError.InvalidOwner | muster.identity.IdentityError.InvalidName =>
-            fail github_invalid(),
+        muster.identity.IdentityError.InvalidOwner => fail github_invalid(.InvalidOwner),
+        muster.identity.IdentityError.InvalidName => fail github_invalid(.InvalidRepoName),
     }
     let default_branch = parse_default_branch(row.default_branch)?
     Repository { id, default_branch, archived: row.archived, fork: row.fork, visibility }
@@ -133,19 +133,19 @@ priv fn same_repository(a: Repository, b: Repository) -> bool {
 
 priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
     let pages = github_pages(query, text)?
-    if pages.is_empty() { fail github_invalid() }
+    if pages.is_empty() { fail github_invalid(.MissingPage) }
     let repos: Vec<Repository> = []
     let seen: Map<str, u64> = Map.new()
     for page in pages {
-        if page.is_empty() && pages.len() > 1 { fail github_invalid() }
+        if page.is_empty() && pages.len() > 1 { fail github_invalid(.EmptyPage) }
         for row in page {
             let key = std.text.ascii_lower_str(row.name)
             let repo = parse_github_row(query, row)?
             if !repos.is_empty() && repos[0].id.owner() != repo.id.owner() {
-                fail github_invalid()
+                fail github_invalid(.ConflictingEntries)
             }
             if seen.lookup(key) is .Some(i) {
-                if !same_repository(repos[i], repo) { fail github_invalid() }
+                if !same_repository(repos[i], repo) { fail github_invalid(.ConflictingEntries) }
                 continue
             }
             seen.insert(move key, repos.len())
@@ -159,7 +159,7 @@ priv fn github_protocol(text: str) -> Protocol fails { RunError } {
     match text.trim() {
         "ssh" => .Ssh,
         "https" => .Https,
-        _ => fail github_invalid(),
+        _ => fail github_invalid(.InvalidGitProtocol),
     }
 }
 
@@ -173,13 +173,13 @@ priv fn github_account_error(diagnostic: Diagnostic) -> RunError {
 pub fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { RunError } {
     for tool in [Tool.Gh, Tool.Git] {
         let _ = checked_text(tool, ["--version"], ".") catch {
-            Diagnostic { tool, failure } => {
+            Diagnostic { tool, failure, cause } => {
                 if failure is .Spawn { fail .MissingTool(tool) }
                 // env reports an unavailable or unexecutable command through its exit status.
                 if failure is .Terminated(.Code { code }) {
                     if code == 126 || code == 127 { fail .MissingTool(tool) }
                 }
-                fail .DiscoveryFailed(Diagnostic { tool, failure })
+                fail .DiscoveryFailed(Diagnostic { tool, failure, cause })
             },
         }
     }
@@ -187,9 +187,9 @@ pub fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { R
         d => fail github_account_error(d)
     }
     let active = std.json.decode<GithubOwner>(account) catch {
-        std.json.Bad { .. } => fail github_invalid()
+        std.json.Bad { .. } => fail github_invalid(.MalformedAccount)
     }
-    if !muster.identity.valid_owner(active.login) { fail github_invalid() }
+    if !muster.identity.valid_owner(active.login) { fail github_invalid(.InvalidActiveLogin) }
     let query = github_query(target, active.login)
     if !muster.identity.valid_owner(query.owner) { fail .InvalidOptions("Invalid GitHub login") }
     let preference = checked_text(.Gh, ["config", "get", "git_protocol", "--host", "github.com"], ".") catch {

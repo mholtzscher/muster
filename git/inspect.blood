@@ -1,7 +1,14 @@
 namespace muster.git
 
-priv fn invalid_git() -> muster.Diagnostic {
-    muster.Diagnostic { tool: .Git, failure: .InvalidOutput }
+priv fn invalid_git(cause: muster.DiagnosticCause) -> muster.Diagnostic {
+    muster.Diagnostic { tool: .Git, failure: .InvalidOutput, cause }
+}
+
+priv fn git_cause(d: muster.Diagnostic, cause: muster.DiagnosticCause) -> muster.Diagnostic {
+    if !(d.failure is .Spawn) && d.cause is .None {
+        return muster.Diagnostic { tool: d.tool, failure: d.failure, cause }
+    }
+    d
 }
 
 priv fn matches_origin(id: muster.identity.RepoId, url: str) -> bool {
@@ -43,7 +50,7 @@ priv fn probe_git(path: str, args: Vec<str>) -> Option<str>
         fail muster.Diagnostic { tool: .Git, failure: .Terminated(out.status) }
     }
     let text = std.text.from_utf8(out.stdout) catch {
-        std.Malformed { .. } => fail invalid_git(),
+        std.Malformed { .. } => fail invalid_git(.InvalidUtf8),
     }
     .Some(move text)
 }
@@ -193,7 +200,7 @@ priv fn observe_checkout(path: str) -> muster.Checkout
     let head: muster.Head = .Detached
     if probe_git(path, ["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])? is .Some(raw) {
         if !raw.starts_with("refs/heads/") || !raw.ends_with("\n") || raw.len() <= 12 {
-            fail invalid_git()
+            fail invalid_git(.InvalidSymbolicHead)
         }
         let name = raw[11..raw.len() - 1].clone()
         let found = probe_git(path, ["show-ref", "--verify", "--quiet", "refs/heads/$name"])?

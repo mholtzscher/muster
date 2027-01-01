@@ -222,9 +222,43 @@ pub enum HookStatus {
 }
 
 @derive(Copy, std.Eq)
+pub enum DiagnosticCause {
+    None,
+    MalformedAccount,
+    InvalidActiveLogin,
+    InvalidGitProtocol,
+    MalformedPages,
+    MissingPage,
+    EmptyPage,
+    UnexpectedOwner,
+    InvalidVisibility,
+    InconsistentVisibility,
+    InvalidOwner,
+    InvalidRepoName,
+    InvalidDefaultBranch,
+    ConflictingEntries,
+    InvalidUtf8,
+    InvalidSymbolicHead,
+    InvalidCommitHash,
+    InvalidBranch,
+    SymbolicTrackingRef,
+    TrackingTipChanged,
+    InvalidCommitCounts,
+    CloneVerificationFailed,
+    PartialCheckout,
+    CheckoutVerificationFailed,
+    RefsChangedAfterCheckout,
+    CheckoutReplaced,
+    RefTransactionPrepareFailed,
+    RefTransactionCommitFailed,
+    RefTransactionAbortFailed,
+}
+
+@derive(Copy, std.Eq)
 pub struct Diagnostic {
     pub tool: Tool,
     pub failure: ProcessFailure,
+    pub cause: DiagnosticCause = .None,
 }
 
 pub enum RunError {

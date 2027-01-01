@@ -5,12 +5,12 @@ priv fn resolve_commit(path: str, revision: str) -> CommitId
     let raw = muster.checked_text(.Git, ["rev-parse", "--verify", "--end-of-options",
         "${revision}^{commit}"], path)?
     if (raw.len() != 41 && raw.len() != 65) || !raw.ends_with("\n") {
-        fail invalid_git()
+        fail invalid_git(.InvalidCommitHash)
     }
     let value = raw[0..raw.len() - 1].clone()
     for c in value.chars() {
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-            fail invalid_git()
+            fail invalid_git(.InvalidCommitHash)
         }
     }
     CommitId { value }
@@ -23,17 +23,19 @@ priv fn fetch_tip(path: str, branch: str) -> CommitId
     // Never let a branch introduce another destination or wildcard mapping.
     if branch.is_empty() || branch.starts_with("-") || branch == "HEAD" ||
         branch.contains("\0") || branch.contains(":") || branch.contains("*") {
-        fail invalid_git()
+        fail invalid_git(.InvalidBranch)
     }
-    let _ = muster.checked_text(.Git, ["check-ref-format", source.clone()], path)?
+    let _ = muster.checked_text(.Git, ["check-ref-format", source.clone()], path) catch {
+        d => fail git_cause(d, .InvalidBranch),
+    }
     if probe_git(path, ["symbolic-ref", "--quiet", target.clone()])?.is_some() {
-        fail invalid_git()
+        fail invalid_git(.SymbolicTrackingRef)
     }
     // Empty refmap suppresses opportunistic updates from remote.origin.fetch.
     let _ = muster.checked_text(.Git, ["fetch", "--no-auto-maintenance", "--no-tags", "--no-prune", "--no-prune-tags",
         "--no-recurse-submodules", "--refmap=", "origin", "+$source:$target"], path)?
     let tip = resolve_commit(path, "FETCH_HEAD")?
-    if resolve_commit(path, target)?.value != tip.value { fail invalid_git() }
+    if resolve_commit(path, target)?.value != tip.value { fail invalid_git(.TrackingTipChanged) }
     tip
 }
 
@@ -47,10 +49,10 @@ pub fn fetch_default(repo: LocalClone, branch: str) -> CommitId
 
 priv fn relation_from_counts(text: str) -> muster.Relation fails { muster.Diagnostic } {
     let counts = text.trim().split("\t")
-    if counts.len() != 2 { fail invalid_git() }
-    let ahead = std.num.parse_u64(counts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git() }
-    let behind = std.num.parse_u64(counts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git() }
-    if text != "$ahead\t$behind\n" { fail invalid_git() }
+    if counts.len() != 2 { fail invalid_git(.InvalidCommitCounts) }
+    let ahead = std.num.parse_u64(counts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git(.InvalidCommitCounts) }
+    let behind = std.num.parse_u64(counts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git(.InvalidCommitCounts) }
+    if text != "$ahead\t$behind\n" { fail invalid_git(.InvalidCommitCounts) }
     let local = muster.CommitCount.check(ahead)
     let remote = muster.CommitCount.check(behind)
     if local is .Some(n) {

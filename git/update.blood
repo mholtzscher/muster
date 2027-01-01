@@ -245,17 +245,21 @@ priv fn update_refs_match(repo: LocalClone, plan: muster.UpdatePlan) -> bool nee
 priv fn update_write(repo: LocalClone, plan: muster.UpdatePlan) -> () needs { std.sys.Process } fails { muster.Diagnostic } {
     let old = plan.current_commit.value
     let target = plan.target_commit.value
-    let _ = muster.checked_text(.Git, ["read-tree", "-m", "-u", old.clone(), target.clone()], repo.path)?
+    let _ = muster.checked_text(.Git, ["read-tree", "-m", "-u", old.clone(), target.clone()], repo.path) catch {
+        d => fail git_cause(d, .PartialCheckout),
+    }
     // Git can emit checkout errors without a failing exit status.
     let checks: Vec<Vec<str>> = [
         ["diff-index", "--cached", "--quiet", target.clone(), "--"],
         ["diff-files", "--quiet", "--"],
     ]
     for args in checks {
-        let _ = muster.checked_text(.Git, args, repo.path)?
+        let _ = muster.checked_text(.Git, args, repo.path) catch {
+            d => fail git_cause(d, .CheckoutVerificationFailed),
+        }
     }
     if !update_refs_match(repo, plan) {
-        fail invalid_git()
+        fail invalid_git(.RefsChangedAfterCheckout)
     }
 }
 
@@ -281,7 +285,7 @@ priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster
     if (child.try_wait() ?? .Some(.Unknown)).is_some() { return false }
     update_write(repo, plan)?
     if !(update_identity(repo) ?? false) {
-        fail invalid_git()
+        fail invalid_git(.CheckoutReplaced)
     }
     true
 }
@@ -307,7 +311,8 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
         // is a stale plan; a lock failure with unchanged refs is a Git error.
         let status = child.close_exit() ?? .Unknown
         if !refs_still_current(repo, plan)? { return false }
-        fail muster.Diagnostic { tool: .Git, failure: .Terminated(status) }
+        let failure: muster.ProcessFailure = if status is .Code { code: 0 } { .InvalidOutput } else { .Terminated(status) }
+        fail muster.Diagnostic { tool: .Git, failure, cause: .RefTransactionPrepareFailed }
     }
 
     // Always close stdin and reap, even on broken pipes. EOF also aborts
@@ -322,7 +327,9 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
     let status = child.close_exit() ?? .Unknown
     if result is .Err(d) { fail d }
     if !acknowledged || !(status is .Code { code: 0 }) {
-        fail muster.Diagnostic { tool: .Git, failure: .Terminated(status) }
+        let failure: muster.ProcessFailure = if status is .Code { code: 0 } { .InvalidOutput } else { .Terminated(status) }
+        let cause: muster.DiagnosticCause = if commit { .RefTransactionCommitFailed } else { .RefTransactionAbortFailed }
+        fail muster.Diagnostic { tool: .Git, failure, cause }
     }
     commit
 }

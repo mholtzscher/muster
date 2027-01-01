@@ -75,10 +75,51 @@ priv fn failure_reason(failure: ProcessFailure, timeout_text: str) -> str {
     }
 }
 
+priv fn diagnostic_cause_text(cause: DiagnosticCause) -> str {
+    match cause {
+        .None => "",
+        .MalformedAccount => "malformed account response",
+        .InvalidActiveLogin => "invalid active account login",
+        .InvalidGitProtocol => "invalid git_protocol setting",
+        .MalformedPages => "malformed repository page",
+        .MissingPage => "missing repository page",
+        .EmptyPage => "empty pagination page",
+        .UnexpectedOwner => "unexpected repository owner",
+        .InvalidVisibility => "invalid repository visibility",
+        .InconsistentVisibility => "inconsistent repository visibility",
+        .InvalidOwner => "invalid repository owner",
+        .InvalidRepoName => "invalid repository name",
+        .InvalidDefaultBranch => "invalid default branch",
+        .ConflictingEntries => "conflicting repository entries",
+        .InvalidUtf8 => "invalid UTF-8 output",
+        .InvalidSymbolicHead => "invalid symbolic HEAD",
+        .InvalidCommitHash => "invalid commit hash",
+        .InvalidBranch => "invalid branch name",
+        .SymbolicTrackingRef => "symbolic tracking ref",
+        .TrackingTipChanged => "tracking tip changed during fetch",
+        .InvalidCommitCounts => "invalid commit counts",
+        .CloneVerificationFailed => "clone verification failed",
+        .PartialCheckout => "partial checkout on read-tree",
+        .CheckoutVerificationFailed => "checkout verification failed",
+        .RefsChangedAfterCheckout => "refs changed after checkout",
+        .CheckoutReplaced => "checkout replaced during update",
+        .RefTransactionPrepareFailed => "ref transaction prepare failed",
+        .RefTransactionCommitFailed => "ref transaction commit failed",
+        .RefTransactionAbortFailed => "ref transaction abort failed",
+    }
+}
+
 // Do not forward subprocess detail: it may contain secrets or raw stderr.
 priv fn diagnostic(d: Diagnostic) -> str {
-    let reason = failure_reason(d.failure, "timed out")
-    "${tool_name(d.tool)}: $reason"
+    let tool = tool_name(d.tool)
+    if d.cause is .None {
+        return "$tool: ${failure_reason(d.failure, "timed out")}"
+    }
+    let cause = diagnostic_cause_text(d.cause)
+    if d.failure is .InvalidOutput {
+        return "$tool: $cause"
+    }
+    "$tool: $cause (${failure_reason(d.failure, "timed out")})"
 }
 
 pub fn render_run_error(err: RunError) -> str {
