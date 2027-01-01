@@ -394,19 +394,17 @@ priv fn toml_one_hook(key: str, file: toml.Value, mut layers: ConfigLayers) -> O
     hook_or_none(v)
 }
 
-priv fn resolve_one_hook(cli_value: Option<str>, env_name: str, key: str,
-    file: toml.Value, mut layers: ConfigLayers) -> Option<str> needs { std.sys.Env } fails { RunError } {
+priv fn resolve_one_hook(cli_value: Option<str>, key: str,
+    file: toml.Value, mut layers: ConfigLayers) -> Option<str> fails { RunError } {
     if cli_value is .Some(v) { return hook_or_none(v) }
-    let from_env = env_value(env_name)?
-    if from_env is .Some(v) { return hook_or_none(v) }
     toml_one_hook(key, file, mut layers)?
 }
 
 priv fn resolve_hooks(post_clone_cli: Option<str>, post_update_cli: Option<str>, no_hooks: bool,
-    file: toml.Value, mut layers: ConfigLayers) -> Hooks needs { std.sys.Env } fails { RunError } {
+    file: toml.Value, mut layers: ConfigLayers) -> Hooks fails { RunError } {
     if no_hooks { return empty_hooks() }
-    let post_clone = resolve_one_hook(post_clone_cli, "MUSTER_POST_CLONE", "post_clone", file, mut layers)?
-    let post_update = resolve_one_hook(post_update_cli, "MUSTER_POST_UPDATE", "post_update", file, mut layers)?
+    let post_clone = resolve_one_hook(post_clone_cli, "post_clone", file, mut layers)?
+    let post_update = resolve_one_hook(post_update_cli, "post_update", file, mut layers)?
     Hooks { post_clone, post_update }
 }
 
@@ -452,11 +450,9 @@ priv fn toml_filter_bool(key: str, fallback: bool, file: toml.Value, mut layers:
     v
 }
 
-priv fn resolve_filter_bool(cli_value: Option<bool>, env_name: str, key: str, fallback: bool,
-    file: toml.Value, mut layers: ConfigLayers) -> bool needs { std.sys.Env } fails { RunError } {
+priv fn resolve_filter_bool(cli_value: Option<bool>, key: str, fallback: bool,
+    file: toml.Value, mut layers: ConfigLayers) -> bool fails { RunError } {
     if cli_value is .Some(v) { return v }
-    let from_env = env_bool(env_name)?
-    if from_env is .Some(v) { return v }
     toml_filter_bool(key, fallback, file, mut layers)?
 }
 
@@ -469,13 +465,9 @@ priv fn toml_filter_visibility(key: str, file: toml.Value, mut layers: ConfigLay
     parse_visibility(VisibilitySource { raw: v.clone(), label: "$label in config.toml" })?
 }
 
-priv fn resolve_filter_visibility(cli_value: Option<VisibilityFilter>, env_name: str, key: str,
-    file: toml.Value, mut layers: ConfigLayers) -> VisibilityFilter needs { std.sys.Env } fails { RunError } {
+priv fn resolve_filter_visibility(cli_value: Option<VisibilityFilter>, key: str,
+    file: toml.Value, mut layers: ConfigLayers) -> VisibilityFilter fails { RunError } {
     if cli_value is .Some(v) { return v }
-    let from_env = env_value(env_name)?
-    if from_env is .Some(v) {
-        return parse_visibility(VisibilitySource { raw: v, label: env_name.clone() })?
-    }
     toml_filter_visibility(key, file, mut layers)?
 }
 
@@ -495,31 +487,21 @@ priv fn toml_filter_list(key: str, file: toml.Value, mut layers: ConfigLayers) -
     checked_patterns(values, "$label in config.toml contains an invalid pattern")?
 }
 
-priv fn resolve_filter_list(cli_values: Vec<str>, env_name: str, key: str,
-    file: toml.Value, mut layers: ConfigLayers) -> Vec<GlobPattern> needs { std.sys.Env } fails { RunError } {
+priv fn resolve_filter_list(cli_values: Vec<str>, key: str,
+    file: toml.Value, mut layers: ConfigLayers) -> Vec<GlobPattern> fails { RunError } {
     if !cli_values.is_empty() {
         if cli_values.len() == 1 && cli_values[0].is_empty() { return [] }
         return checked_patterns(cli_values, "$key contains an invalid pattern")?
-    }
-    let from_env = env_value(env_name)?
-    if from_env is .Some(v) {
-        if v.is_empty() { return [] }
-        return checked_patterns(v.split(","), "$env_name contains an invalid pattern")?
     }
     toml_filter_list(key, file, mut layers)?
 }
 
 priv fn resolve_filter(cli: FilterCli,
-    file: toml.Value, mut layers: ConfigLayers) -> RepoFilter needs { std.sys.Env } fails { RunError } {
-    let include_archived = resolve_filter_bool(cli.include_archived,
-        "MUSTER_INCLUDE_ARCHIVED", "include_archived", false, file, mut layers)?
-    let include_forks = resolve_filter_bool(cli.include_forks,
-        "MUSTER_INCLUDE_FORKS", "include_forks", true, file, mut layers)?
-    let visibility = resolve_filter_visibility(cli.visibility,
-        "MUSTER_VISIBILITY", "visibility", file, mut layers)?
-    let include = resolve_filter_list(cli.include,
-        "MUSTER_INCLUDE", "include", file, mut layers)?
-    let exclude = resolve_filter_list(cli.exclude,
-        "MUSTER_EXCLUDE", "exclude", file, mut layers)?
+    file: toml.Value, mut layers: ConfigLayers) -> RepoFilter fails { RunError } {
+    let include_archived = resolve_filter_bool(cli.include_archived, "include_archived", false, file, mut layers)?
+    let include_forks = resolve_filter_bool(cli.include_forks, "include_forks", true, file, mut layers)?
+    let visibility = resolve_filter_visibility(cli.visibility, "visibility", file, mut layers)?
+    let include = resolve_filter_list(cli.include, "include", file, mut layers)?
+    let exclude = resolve_filter_list(cli.exclude, "exclude", file, mut layers)?
     RepoFilter { include, exclude, include_archived, include_forks, visibility }
 }

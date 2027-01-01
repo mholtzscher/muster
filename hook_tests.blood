@@ -49,7 +49,6 @@ priv fn assert_scrubs_hook_env(args: Vec<str>) {
     // tests prove the full scrub behavior against a live child process.
     for key in [
         "GIT_DIR", "GIT_CONFIG", "GIT_SUPER_PREFIX", "MUSTER_OLD_COMMIT",
-        "MUSTER_POST_CLONE", "MUSTER_POST_UPDATE",
     ] {
         assert env_unsets(args, key)
     }

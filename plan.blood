@@ -1,34 +1,5 @@
 namespace muster
 
-priv fn decide_inspection(mode: Mode, move state: LocalState) -> InspectionDecision {
-    match state {
-        .Missing => .Clone,
-        .Conflict(reason) => .Block(.Conflict(reason)),
-        .MatchingClone(repo) => {
-            if mode is .CloneOnly { return .Skip(.AlreadyCloned) }
-            .InspectCheckout(repo)
-        },
-    }
-}
-
-priv fn decide_checkout(repo: Repository, checkout: Checkout) -> CheckoutDecision {
-    match checkout.head {
-        .Unborn => .Skip(.UnbornBranch),
-        .Detached => .Block(.DetachedHead),
-        .Branch(branch) => {
-            let .Some(expected) = repo.default_branch else { return .Block(.UnknownDefaultBranch) }
-            if branch.name != expected {
-                return .Block(.NonDefaultBranch { current: branch.name.clone(), expected: expected.clone() })
-            }
-            match branch.tracking {
-                .None => .Block(.MissingUpstream),
-                .Some(.Other(name)) => .Block(.UnexpectedUpstream(name.clone())),
-                .Some(.Expected) => .Fetch,
-            }
-        },
-    }
-}
-
 priv fn decide_update(
     mode: Mode,
     branch: str,
@@ -36,35 +7,29 @@ priv fn decide_update(
     changes: TrackedChanges,
 ) -> Action {
     if mode is .CloneOnly { return .Skip(.AlreadyCloned) }
-    let discard: Option<CommitCount> = match comparison.relation {
+    let behind: Option<CommitCount> = .None
+    let discard: Option<CommitCount> = .None
+    match comparison.relation {
         .Current => return .Skip(.UpToDate),
-        .Behind(_) => .None,
+        .Behind(n) => { behind = .Some(n) },
         .Ahead(n) => {
             if mode is .Sync { return .Block(.Ahead(n)) }
-            .Some(n)
+            discard = .Some(n)
         },
-        .Diverged { ahead, behind } => {
-            if mode is .Sync { return .Block(.Diverged { ahead, behind }) }
-            .Some(ahead)
+        .Diverged { ahead, behind: behind_count } => {
+            if mode is .Sync { return .Block(.Diverged { ahead, behind: behind_count }) }
+            discard = .Some(ahead)
         },
     }
     if changes is .Modified { return .Block(.DirtyWorkingTree) }
-    let update = UpdatePlan {
+    let plan = UpdatePlan {
         branch: branch.clone(),
         current_commit: comparison.local,
         target_commit: comparison.remote,
     }
-    let .Some(count) = discard else { return .FastForward(update) }
-    .Reset(ResetPlan { update, commits_to_discard: count })
-}
-
-priv fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action {
-    match action {
-        .FastForward(_) | .Reset(_) => match move safety {
-            .Safe => action,
-            .Collision(paths) => .Block(.FileCollision(paths)),
-            .Indeterminate(reason) => .Block(.IndeterminateSafety(reason)),
-        },
-        _ => action,
+    if behind is .Some(commits) {
+        return .FastForward { plan, commits }
     }
+    let .Some(commits_to_discard) = discard else { return .Skip(.UpToDate) }
+    .Reset { plan, commits_to_discard }
 }

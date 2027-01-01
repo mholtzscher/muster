@@ -17,12 +17,7 @@ priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Proc
         return exit_status(report)
     }
     let report = sync(options)?
-    let summary = if progress_enabled() {
-        summary_at_width(report, effective_columns())
-    } else {
-        render_summary(report)
-    }
-    write_stdout("$summary\n")?
+    write_stdout("${render_summary(report)}\n")?
     exit_status(report)
 }
 

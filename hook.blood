@@ -59,7 +59,6 @@ priv fn hook_args(move command: str, event: HookEvent) -> Vec<str> {
     for key in [
         "MUSTER_EVENT", "MUSTER_OWNER", "MUSTER_REPO", "MUSTER_PATH",
         "MUSTER_BRANCH", "MUSTER_OLD_COMMIT", "MUSTER_NEW_COMMIT",
-        "MUSTER_POST_CLONE", "MUSTER_POST_UPDATE",
     ] {
         args.push("-u")
         args.push(key.clone())
@@ -122,20 +121,6 @@ priv fn strip_ansi(bytes: [u8]) -> std.bytes.Bytes {
     out
 }
 
-priv fn sanitize_hook_line(text: str) -> str {
-    // `://` requires `@` here so public URLs survive while credential URLs redact.
-    if text.contains("://") && text.contains("@") { return "[redacted]" }
-    let lowered = std.text.ascii_lower_str(text)
-    if lowered.contains("authorization:") || lowered.contains("bearer ") {
-        return "[redacted]"
-    }
-    if text.contains("ghp_") || text.contains("gho_") || text.contains("ghu_") ||
-        text.contains("ghs_") || text.contains("ghr_") || text.contains("github_pat_") {
-        return "[redacted]"
-    }
-    escape_display(text, 0)
-}
-
 priv fn bound_prefix(text: str, max_bytes: u64) -> str {
     if text.len() <= max_bytes { return text.clone() }
     let cut = text.floor_char_boundary(max_bytes - 3)
@@ -165,7 +150,7 @@ priv fn sanitize_hook_stderr(bytes: [u8]) -> (str, str) {
     }
     if kept.is_empty() { return ("", "") }
     let last_line = bound_prefix(
-        sanitize_hook_line(kept[kept.len() - 1].trim()),
+        sanitize_display(kept[kept.len() - 1].trim(), 0),
         HOOK_LAST_LINE_BYTES,
     )
     let first = if kept.len() > HOOK_TAIL_LINES { kept.len() - HOOK_TAIL_LINES } else { 0 }
@@ -173,7 +158,7 @@ priv fn sanitize_hook_stderr(bytes: [u8]) -> (str, str) {
     let i: u64 = first
     while i < kept.len() {
         if i > first { tail.push("\n") }
-        tail.push(sanitize_hook_line(kept[i]))
+        tail.push(sanitize_display(kept[i], 0))
         i += 1
     }
     (last_line, bound_tail(tail, HOOK_TAIL_BYTES))

@@ -1,101 +1,26 @@
 namespace muster
 
+priv const SPINNER_TICK_NS: u64 = 80_000_000
+priv const MAX_SHOWN_ACTIVE: u64 = 3
+priv const SPINNER_FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
 priv fn progress_enabled() -> bool needs { std.sys.Stdio, std.sys.Env } {
     let term = std.sys.Env.var("TERM") ?? ""
     std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && !term.is_empty() && term != "dumb"
 }
 
-priv fn show_discovery_progress(progress: bool, login: str) -> bool {
-    progress && muster.identity.valid_owner(login)
-}
-
 priv service Terminal {
-    fn columns() -> u64;
     fn color_enabled(mode: std.sys.ColorMode, fd: i32) -> bool;
 }
 
-priv layer LiveTerminal: Terminal needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.os.Libc } {
-    fn columns() -> u64 {
-        let fd = std.os.from_raw(1)
-        let size = try std.sys.Tty.winsize(fd)
-        let _ = std.os.into_raw(move fd)
-        if size is .Ok(window) { return window.cols.to_u64() }
-        0
-    }
-
+priv layer LiveTerminal: Terminal needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     fn color_enabled(mode: std.sys.ColorMode, fd: i32) -> bool {
         std.sys.ColorMode.is_enabled(mode, fd)
     }
 }
 
-priv fn wait_for_check<T>(channel: std.sync.Channel<T>, checked: u64, total: u64, active: Vec<ActiveRepo>, color: bool)
-    -> T needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
-    if active.is_empty() {
-        return channel.recv() catch {
-            std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
-        }
-    }
-    let phase = Progress.Checking { checked, total, active: active.view_of() }
-    let display = start_progress(phase, color)?
-    wait_with_progress(channel, phase, move display)?
-}
-
-priv fn clear_progress(visible_width: u64, before: u64, after: u64) needs { std.sys.Stdio } fails { RunError } {
-    if after > 0 && after < before && visible_width > after {
-        write_stdout("\x1b[J")?
-    } else {
-        write_stdout("\x1b[2K")?
-    }
-}
-
-@derive(Copy)
-priv struct ProgressDisplay {
-    width: u64,
-    columns: u64,
-    color: bool,
-}
-
-priv const SPINNER_TICK_NS: u64 = 80_000_000
-priv const SPINNER_FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-
 priv fn spinner_frame(now_ns: u64) -> str {
     SPINNER_FRAMES[(now_ns / SPINNER_TICK_NS) % SPINNER_FRAMES.len()].clone()
-}
-
-priv fn colored_spinner(text: str, frame: str) -> str {
-    let prefix = "  $frame"
-    if !text.starts_with(prefix) { return text.clone() }
-    let out = "  \x1b[36m$frame\x1b[0m"
-    out.push(text[prefix.len()..])
-    out
-}
-
-priv fn start_progress(phase: Progress, color: bool) -> ProgressDisplay
-    needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
-    let columns = Terminal.columns()
-    let now_ns = std.sys.Clock.now()
-    let text = render_progress(phase, now_ns, columns)
-    let width = std.text.str_width(text)
-    let written = if color { colored_spinner(text, spinner_frame(now_ns)) } else { text }
-    // Park on the first row before a resize can reflow the line during the wait.
-    write_stdout("\r$written\r")?
-    ProgressDisplay { width, columns, color }
-}
-
-priv fn wait_with_progress<T>(channel: std.sync.Channel<T>, phase: Progress,
-    move initial: ProgressDisplay) -> T
-    needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
-    let display = move initial
-    loop {
-        let event = channel.recv_timeout(SPINNER_TICK_NS)
-        clear_progress(display.width, display.columns, Terminal.columns())?
-        if event is .Err(.Timeout) {
-            display = start_progress(phase, display.color)?
-            continue
-        }
-        let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
-        return move value
-    }
 }
 
 priv fn age_label(start_ns: u64, now_ns: u64) -> str {
@@ -105,111 +30,36 @@ priv fn age_label(start_ns: u64, now_ns: u64) -> str {
     " (${seconds}s)"
 }
 
-priv fn more_label(count: u64) -> str {
-    if count == 0 { return "" }
-    " +$count more"
-}
-
-priv enum Progress {
-    Discovering { login: str, start_ns: u64 },
-    Checking { checked: u64, total: u64, active: [ActiveRepo] },
-}
-
-priv fn usable_columns(raw: u64) -> u64 {
-    if raw == 0 { return 79 }
-    raw - 1
-}
-
-priv fn render_progress(phase: Progress, now_ns: u64, columns: u64) -> str {
-    let width = usable_columns(columns)
-    match phase {
-        .Discovering { login, start_ns } => {
-            let base = "  ${spinner_frame(now_ns)}  discovering repositories"
-            let used = std.text.str_width(base)
-            if used > width {
-                let compact = "discovering"
-                if compact.len() <= width { return compact }
-                return ""
-            }
-            let age = age_label(start_ns, now_ns)
-            let suffix = first_name(login, age, "", width - used, " · ")
-            "$base$suffix"
-        },
-        .Checking { checked, total, active } => render_checking(checked, total, active, now_ns, width),
+priv fn render_progress(checked: u64, total: u64, active: [ActiveRepo], now_ns: u64, color: bool) -> str {
+    let frame = spinner_frame(now_ns)
+    let spinner = if color { "\x1b[36m$frame\x1b[0m" } else { frame }
+    let line = "  $spinner  $checked/$total"
+    let shown = std.num.min(active.len(), MAX_SHOWN_ACTIVE)
+    for i in 0..shown {
+        let sep = if i == 0 { " · " } else { ", " }
+        let age = age_label(active[i].start_ns, now_ns)
+        line.push("$sep${active[i].name}$age")
     }
-}
-
-// Validated logins and repository names are ASCII; separators use display columns.
-priv fn first_name(name: str, age: str, suffix: str, available: u64, separator: str) -> str {
-    let used = std.text.str_width(separator) + age.len()
-    if used + name.len() + suffix.len() <= available { return "$separator$name$age$suffix" }
-    if used + name.len() <= available { return "$separator$name$age" }
-    let kept = if used + suffix.len() + 2 <= available { suffix } else { "" }
-    if used + kept.len() + 2 > available { return "" }
-    let budget = available - used - kept.len()
-    if budget == 2 { return "$separator${name[0..1]}…$age$kept" }
-    let shown = budget - 1
-    let head = (shown + 1) / 2
-    let tail = shown - head
-    "$separator${name[0..head]}…${name[name.len() - tail..]}$age$kept"
-}
-
-priv fn pad_left3(value: u64) -> str {
-    if value < 10 { return "  $value" }
-    if value < 100 { return " $value" }
-    "$value"
-}
-
-priv fn pad_right3(value: u64) -> str {
-    if value < 100 { return "$value " }
-    "$value"
-}
-
-priv fn render_checking(checked: u64, total: u64, active: [ActiveRepo], now_ns: u64, width: u64) -> str {
-    let count = active.len()
-    let compact = "$checked/$total"
-    let spinner = spinner_frame(now_ns)
-    let base = ""
-    let first_sep = ""
-    if total < 10 {
-        base = "  $spinner  $compact"
-        first_sep = " ·  "
-    } else if total <= 999 {
-        base = "  $spinner ${pad_left3(checked)}/${pad_right3(total)}"
-        first_sep = " "
-    } else {
-        base = "  $spinner $compact"
-        first_sep = " "
+    if active.len() > shown {
+        line.push(" +${active.len() - shown} more")
     }
-    let used = std.text.str_width(base)
-    if used > width {
-        if compact.len() <= width { return compact }
-        return ""
-    }
-    let line = base.clone()
-    let best_end = base.len()
-    let best_suffix = ""
-    let omitted = more_label(count)
-    if used + omitted.len() <= width { best_suffix = move omitted }
-    for i in 0..count {
-        let repo = active[i]
-        let age = age_label(repo.start_ns, now_ns)
-        let suffix = more_label(count - i - 1)
-        let separator = if i == 0 { first_sep } else { ", " }
-        let extra = std.text.str_width(separator) + age.len()
-        if i == 0 && used + extra + repo.name.len() + suffix.len() > width {
-            let first = first_name(repo.name, age, suffix, width - used, separator)
-            if !first.is_empty() { best_suffix = move first }
-        }
-        used += extra
-        if used + repo.name.len() > width { break }
-        line.push("$separator${repo.name}$age")
-        used += repo.name.len()
-        // A final short name can fit even when the preceding suffix did not.
-        if used + suffix.len() <= width {
-            best_end = line.len()
-            best_suffix = move suffix
+    line
+}
+
+priv fn wait_for_check<T>(channel: std.sync.Channel<T>, checked: u64, total: u64, active: Vec<ActiveRepo>, color: bool)
+    -> T needs { std.sys.Stdio, std.sys.Clock } fails { RunError } {
+    if active.is_empty() {
+        return channel.recv() catch {
+            std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
         }
     }
-    "${line[0..best_end]}$best_suffix"
+    loop {
+        let line = render_progress(checked, total, active.view_of(), std.sys.Clock.now(), color)
+        write_stdout("\r$line\r")?
+        let event = channel.recv_timeout(SPINNER_TICK_NS)
+        write_stdout("\x1b[2K")?
+        if event is .Err(.Timeout) { continue }
+        let .Ok(value) = move event else { fail .OutputFailed("completion channel closed") }
+        return move value
+    }
 }

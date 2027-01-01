@@ -23,7 +23,7 @@ priv fn prepare_blocked_destinations(directory: str) -> () needs { std.sys.Fs } 
 }
 
 test "sliding window collects each blocked destination once" {
-    provide { std.sys.Host, FixedTerminal, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Null } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
@@ -32,12 +32,10 @@ test "sliding window collects each blocked destination once" {
             let inventory = blocked_inventory()?
             let limits: Vec<WorkerCount> = [1, 4, 8]
             for limit in limits {
-                let batch = Batch { results: [], resets: [] }
-                first_pass(mut batch, inventory.clone(), blocked_options(directory, limit), plain_output(false))?
-                assert batch.resets.is_empty()
-                assert batch.results.len() == inventory.repositories.len()
+                let results = run_batch(inventory.clone(), blocked_options(directory, limit), plain_output(false))?
+                assert results.len() == inventory.repositories.len()
                 let seen: Set<str> = Set.new()
-                for result in batch.results {
+                for result in results {
                     assert result.outcome is .Blocked(.Conflict(.NotRepository))
                     assert seen.insert(result.id.name().to_owned())
                 }
@@ -47,9 +45,7 @@ test "sliding window collects each blocked destination once" {
 }
 
 test "coordinator stops and joins outstanding workers after output failure" {
-    provide { std.sys.Host, FixedTerminal, std.tasks.PoolTasks } {
-        // Blocked results are reported on stderr, so fail that write (via the
-        // partial-write layer below) instead of breaking stdout.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture } {
             provide { PartialStderr } {
                 let tmp = std.r#test.TempDir.new()?
@@ -57,10 +53,8 @@ test "coordinator stops and joins outstanding workers after output failure" {
                 let directory = tmp.path().clone()
                 prepare_blocked_destinations(directory)?
                 let inventory = blocked_inventory()?
-                let batch = Batch { results: [], resets: [] }
-                let result = try first_pass(mut batch, move inventory, blocked_options(directory, 4), plain_output(false))
+                let result = try run_batch(move inventory, blocked_options(directory, 4), plain_output(false))
                 assert result is .Err(.OutputFailed(_))
-                assert batch.results.is_empty()
             }
         }
     }
@@ -68,20 +62,15 @@ test "coordinator stops and joins outstanding workers after output failure" {
 
 test "progress reflects starts before the first completion" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
+        provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
             let directory = tmp.path().clone()
             prepare_blocked_destinations(directory)?
             let inventory = blocked_inventory()?
-            let batch = Batch { results: [], resets: [] }
-            first_pass(mut batch, move inventory, blocked_options(directory, 1), tty_output(false, 79, 11))?
+            let _ = run_batch(move inventory, blocked_options(directory, 1), tty_output(false, 11))?
             let output = std.sys.Stdio.Capture.stdout_text()?
-            let name_at = output.find("repo-0") ?? output.len()
-            assert name_at < output.len()
-            assert std.text.str_width(output[1..name_at]) == 12
-            assert output.contains("0/19")
-            assert !output.contains("0 active")
+            assert output.contains("0/19 · repo-0")
         }
     }
 }
@@ -97,59 +86,40 @@ priv layer PartialStderr: std.sys.Stdio needs { std.sys.Stdio } {
     fn is_tty(_fd: i32) -> bool { false }
 }
 
-test "a partially written reset list is fatal" {
-    provide { std.sys.Stdio.Capture } {
-        provide { PartialStderr } {
-            let result = try write_reset_list("Resetting 1 repository\nrepo  main\n")
-            assert result is .Err(.OutputFailed(_))
-        }
-        assert std.sys.Stdio.Capture.stderr_text()? == "Resetting"
-    }
-}
-
 test "progress orders late start events by time and removes the finished index" {
-    provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
-        let inventory = blocked_inventory()?
-        let batch = Batch { results: [], resets: [] }
-        let active: Vec<ActiveRepo> = []
-        let channel = std.sync.Channel.new<WorkerEvent>(4)
-        let now = std.sys.Clock.now()
-        let _ = channel.send(.Started { index: 0, start_ns: now + 1, name: inventory.repositories[0].id.name().to_owned() })
-        let _ = channel.send(.Started { index: 1, start_ns: now, name: inventory.repositories[1].id.name().to_owned() })
-        let job = complete(inventory.repositories[1], .Blocked(.Conflict(.NotRepository)))
-        let _ = channel.send(.Finished { index: 1, job })
-        let received = try receive(mut batch, channel, 0, inventory.repositories.len(), mut active, true, plain_output(false))
-        std.sync.Channel.close(channel)
-        std.sync.Channel.release(move channel)
-        assert received.is_ok()
-        assert active.len() == 1 && active[0].index == 0
-        let progress_text = std.sys.Stdio.Capture.stdout_text()?
-        let first_at = progress_text.find("repo-1") ?? progress_text.len()
-        let second_at = progress_text.find_from("repo-0", first_at) catch { NotFound { .. } => progress_text.len() }
-        assert first_at < second_at
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+            let inventory = blocked_inventory()?
+            let results: Vec<RepoResult> = []
+            let active: Vec<ActiveRepo> = []
+            let channel = std.sync.Channel.new<WorkerEvent>(4)
+            let now = std.sys.Clock.now()
+            let _ = channel.send(.Started { index: 0, start_ns: now + 1, name: inventory.repositories[0].id.name().to_owned() })
+            let _ = channel.send(.Started { index: 1, start_ns: now, name: inventory.repositories[1].id.name().to_owned() })
+            let result = RepoResult { id: inventory.repositories[1].id.clone(), outcome: .Blocked(.Conflict(.NotRepository)) }
+            let _ = channel.send(.Finished { index: 1, result })
+            let received = try receive(mut results, channel, 0, inventory.repositories.len(), mut active, true, plain_output(false))
+            std.sync.Channel.close(channel)
+            std.sync.Channel.release(move channel)
+            assert received.is_ok()
+            assert active.len() == 1 && active[0].index == 0
+            let progress_text = std.sys.Stdio.Capture.stdout_text()?
+            let first_at = progress_text.find("repo-1") ?? progress_text.len()
+            let second_at = progress_text.find_from("repo-0", first_at) catch { NotFound { .. } => progress_text.len() }
+            assert first_at < second_at
+        }
     }
 }
 
 test "failed live progress write joins outstanding workers" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
+        provide { std.sys.Stdio.BrokenPipe } {
             let tmp = std.r#test.TempDir.new()?
             defer tmp.close() ?? ()
             let directory = tmp.path().clone()
             prepare_blocked_destinations(directory)?
             let inventory = blocked_inventory()?
-            let batch = Batch { results: [], resets: [] }
-            let result = try first_pass(mut batch, move inventory, blocked_options(directory, 4), tty_output(false, 79, 11))
-            assert result is .Err(.OutputFailed(_))
-            assert batch.results.is_empty()
-        }
-    }
-}
-
-test "discovery reports output failure when the initial progress write fails" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.BrokenPipe, FixedTerminal } {
-            let result = try discover_with_progress(.User("owner"), "owner", false)
+            let result = try run_batch(move inventory, blocked_options(directory, 4), tty_output(false, 11))
             assert result is .Err(.OutputFailed(_))
         }
     }

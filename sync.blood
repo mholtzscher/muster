@@ -9,11 +9,7 @@ priv fn sync(options: Options) -> Report
     let color = !options.json && Terminal.color_enabled(options.color, 1)
     let stderr_color = !options.json && Terminal.color_enabled(options.color, 2)
     let login = target_login(options.target)
-    let inventory = if show_discovery_progress(progress, login) {
-        discover_with_progress(options.target, login, color)?
-    } else {
-        discover(options.target)?
-    }
+    let inventory = discover(options.target)?
     let discovered = inventory.repositories.len()
     let owner = if discovered > 0 { inventory.repositories[0].id.owner().to_owned() } else { login.to_owned() }
     let filtered = apply_filter(move inventory.repositories, options.filter)
@@ -28,7 +24,6 @@ priv fn sync(options: Options) -> Report
         interactive: progress,
         color,
         stderr_color,
-        usable_columns: if progress { effective_columns() } else { 0 },
         repo_width: if progress { repo_field_width(matched.repositories) } else { 11 },
         label_width: if options.dry_run { 14 } else { 10 },
         quiet: options.json,
@@ -36,133 +31,98 @@ priv fn sync(options: Options) -> Report
     if !options.json {
         write_stdout(render_header(output, owner, repo_summary, "$count $workers"))?
     }
-    let batch = Batch { results: [], resets: [] }
-    first_pass(mut batch, move matched, options, output)?
-    apply_resets(mut batch, options, output)?
+    let results = run_batch(move matched, options, output)?
     Report {
         owner,
-        results: batch.results,
+        results,
         filtered: filtered.excluded,
         elapsed_ns: std.sys.Clock.now() - start,
     }
 }
 
-priv fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
-    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
-    run_repo(repo, options, protocol) catch {
-        err => complete(repo, .Failed(err)),
+priv fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> RepoResult
+    needs { std.sys.Fs, std.sys.Process } {
+    let outcome: Outcome = run_repo(repo, options, protocol) catch {
+        err => .Failed(err),
     }
+    RepoResult { id: repo.id.clone(), outcome }
 }
 
-priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
-    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { RepoError } {
+priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> Outcome
+    needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
     let path = muster.git.repo_path(options.directory, repo.id)
-    let state = muster.git.inspect(repo.id, path)?
-    let local = match decide_inspection(options.mode, move state) {
-        .Skip(reason) => return complete(repo, .Skipped(reason)),
-        .Block(reason) => return complete(repo, .Blocked(reason)),
-        .Clone => {
+    let local = match muster.git.inspect(repo.id, path)? {
+        .Missing => {
             if options.dry_run {
                 if repo.id.name().eq_ignore_ascii_case(".git") {
-                    return complete(repo, .Blocked(.Conflict(.UnsafePath)))
+                    return .Blocked(.Conflict(.UnsafePath))
                 }
-                return complete(repo, .WouldClone)
+                return .WouldClone
             }
-            let result = muster.git.clone_repo(repo, path, protocol)?
-            match result {
-                .Applied => {
-                    let absolute = absolute_path(path)
-                    let event = HookEvent.Cloned {
-                        repo: repo.id.clone(),
-                        path: absolute,
-                        branch: repo.default_branch.clone(),
-                    }
-                    let hook = run_hook(options.hooks, event)
-                    return complete(repo, .Cloned(hook))
-                },
-                .Blocked(reason) => return complete(repo, .Blocked(reason)),
+            if muster.git.clone_repo(repo, path, protocol)? is .Some(reason) {
+                return .Blocked(reason)
             }
+            let event = HookEvent.Cloned {
+                repo: repo.id.clone(),
+                path: absolute_path(path),
+                branch: repo.default_branch.clone(),
+            }
+            return .Cloned(run_hook(options.hooks, event))
         },
-        .InspectCheckout(found) => found,
+        .Conflict(reason) => return .Blocked(.Conflict(reason)),
+        .MatchingClone(found) => {
+            if options.mode is .CloneOnly { return .Skipped(.AlreadyCloned) }
+            found
+        },
+    }
+    if muster.git.in_progress_operation(local) is .Some(kind) {
+        return .Blocked(.OperationInProgress(kind))
     }
     let checkout = muster.git.checkout(local)?
-    match decide_checkout(repo, checkout) {
-        .Skip(reason) => return complete(repo, .Skipped(reason)),
-        .Block(reason) => return complete(repo, .Blocked(reason)),
-        .Fetch => {},
+    let branch = match checkout.head {
+        .Unborn => return .Skipped(.UnbornBranch),
+        .Detached => return .Blocked(.DetachedHead),
+        .Branch(found) => found,
     }
-    let .Some(branch) = repo.default_branch else {
-        return complete(repo, .Blocked(.UnknownDefaultBranch))
+    let .Some(expected) = repo.default_branch else {
+        return .Blocked(.UnknownDefaultBranch)
     }
-    let remote = muster.git.fetch_default(local, branch)?
-    let comparison = muster.git.compare(local, remote)?
-    let relation = comparison.relation
-    let action = decide_update(options.mode, branch, move comparison, checkout.changes)
-    let safety = match action {
-        .FastForward(plan) => muster.git.overwrite_safety(local, plan)?,
-        .Reset(plan) => muster.git.overwrite_safety(local, plan.update)?,
-        .Skip(reason) => return complete(repo, .Skipped(reason)),
-        .Block(reason) => return complete(repo, .Blocked(reason.clone())),
-        .Clone => return complete(repo, .Blocked(.StalePlan)),
+    if branch.name != expected {
+        return .Blocked(.NonDefaultBranch { current: branch.name, expected: expected.clone() })
     }
-    match check_safety(move action, move safety) {
-        .FastForward(plan) => {
-            let .Behind(count) = relation else { return complete(repo, .Blocked(.StalePlan)) }
-            if options.dry_run {
-                return complete(repo, .WouldFastForward { commits: count })
+    match branch.tracking {
+        .None => return .Blocked(.MissingUpstream),
+        .Some(.Other(name)) => return .Blocked(.UnexpectedUpstream(name)),
+        .Some(.Expected) => {},
+    }
+    let remote = muster.git.fetch_default(local, expected)?
+    let comparison = muster.git.compare(local, branch.commit, remote)?
+    match decide_update(options.mode, expected, move comparison, checkout.changes) {
+        .FastForward { plan, commits } => {
+            if options.dry_run { return .WouldFastForward { commits } }
+            muster.git.fast_forward(local, plan)?
+            let event = HookEvent.Updated {
+                repo: repo.id.clone(),
+                path: absolute_path(local.path().to_owned()),
+                branch: plan.branch,
+                old_commit: plan.current_commit,
+                new_commit: plan.target_commit,
             }
-            let result = muster.git.fast_forward(local, plan)?
-            match result {
-                .Applied => {
-                    let absolute = absolute_path(local.path().to_owned())
-                    let event = HookEvent.Updated {
-                        repo: repo.id.clone(),
-                        path: absolute,
-                        branch: plan.branch,
-                        old_commit: plan.current_commit,
-                        new_commit: plan.target_commit,
-                    }
-                    let hook = run_hook(options.hooks, event)
-                    complete(repo, .FastForwarded { commits: count, hook })
-                },
-                .Blocked(reason) => complete(repo, .Blocked(reason)),
-            }
+            .FastForwarded { commits, hook: run_hook(options.hooks, event) }
         },
-        .Reset(plan) => {
-            if options.dry_run {
-                return complete(repo, .WouldReset { commits_to_discard: plan.commits_to_discard })
+        .Reset { plan, commits_to_discard } => {
+            if options.dry_run { return .WouldReset { commits_to_discard } }
+            muster.git.reset(local, plan)?
+            let event = HookEvent.Reset {
+                repo: repo.id.clone(),
+                path: absolute_path(local.path().to_owned()),
+                branch: plan.branch,
+                old_commit: plan.current_commit,
+                new_commit: plan.target_commit,
             }
-            .PendingReset { repo: local, plan }
+            .Reset(run_hook(options.hooks, event))
         },
-        .Block(reason) => complete(repo, .Blocked(reason)),
-        .Skip(reason) => complete(repo, .Skipped(reason)),
-        .Clone => complete(repo, .Blocked(.StalePlan)),
-    }
-}
-
-priv fn complete(repo: Repository, move outcome: Outcome) -> JobResult {
-    .Complete(RepoResult { id: repo.id.clone(), outcome })
-}
-
-priv fn discover_with_progress(target: Target, login: str, color: bool) -> Discovery
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
-    let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
-    let display = start_progress(phase, color)?
-    let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)
-    let received = scope {
-        let worker = fork {
-            let result = try discover(target)
-            let _ = channel.send(move result)
-        }
-        let event = try wait_with_progress(channel, phase, move display)
-        std.tasks.Task.join_ok(move worker)
-        move event
-    }
-    std.sync.Channel.close(channel)
-    std.sync.Channel.release(move channel)
-    match move received {
-        .Ok(.Ok(inventory)) => move inventory,
-        .Ok(.Err(err)) => fail move err,
-        .Err(err) => fail move err,
+        .Skip(reason) => .Skipped(reason),
+        .Block(reason) => .Blocked(reason),
     }
 }

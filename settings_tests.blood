@@ -12,13 +12,12 @@ test "settings merge per key and explicit defaults win" {
         assert file.verbose && !file.filter.include_archived && file.mode is .Sync
         std.sys.Env.Test.set("MUSTER_DIR", "env")
         std.sys.Env.Test.set("MUSTER_VERBOSE", "false")
-        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
         let env = parse(argv(["user", "a"]))?
         assert env.directory == "env" && env.workers == 7
-        assert !env.verbose && env.filter.include_archived
+        assert !env.verbose && !env.filter.include_archived
         std.sys.Env.Test.set("MUSTER_WORKERS", "9")
-        let mixed = parse(argv(["org", "a", "--verbose", "--no-include-archived"]))?
-        assert mixed.workers == 9 && mixed.verbose && !mixed.filter.include_archived
+        let mixed = parse(argv(["org", "a", "--verbose", "--include-archived"]))?
+        assert mixed.workers == 9 && mixed.verbose && mixed.filter.include_archived
         std.sys.Env.Test.set("MUSTER_VERBOSE", "true")
         std.sys.Env.Test.set("MUSTER_WORKERS", "bad")
         let flags = parse(argv(["user", "a", "--workers", "8", "--dir", ".", "--no-verbose"]))?
@@ -88,16 +87,26 @@ test "unknown and disallowed top-level TOML keys fail loudly" {
     }
 }
 
-test "environment cannot supply a login or select a safety mode" {
-    for key in ["MUSTER_CLONE_ONLY", "MUSTER_FORCE_UPDATE"] {
-        provide { std.sys.MemFs, std.sys.Env.Test } {
-            std.sys.Env.Test.set("MUSTER_LOGIN", "other")
-            std.sys.Env.Test.set(key, "true")
-            std.sys.Env.Test.set("MUSTER_WORKERS", "6")
-            assert parse_error(["user"])? == "usage"
-            let opts = parse(argv(["user", "owner"]))?
-            assert opts.target is .User("owner") && opts.mode is .Sync && opts.workers == 6
-        }
+test "environment cannot supply login, safety modes, filters, or hooks" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MUSTER_LOGIN", "other")
+        std.sys.Env.Test.set("MUSTER_CLONE_ONLY", "true")
+        std.sys.Env.Test.set("MUSTER_FORCE_UPDATE", "true")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
+        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
+        std.sys.Env.Test.set("MUSTER_VISIBILITY", "private")
+        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-*")
+        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
+        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
+        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
+        std.sys.Env.Test.set("MUSTER_WORKERS", "6")
+        assert parse_error(["user"])? == "usage"
+        let opts = parse(argv(["user", "owner"]))?
+        assert opts.target is .User("owner") && opts.mode is .Sync && opts.workers == 6
+        assert !opts.filter.include_archived && opts.filter.include_forks
+        assert opts.filter.visibility is .All
+        assert opts.filter.include.is_empty() && opts.filter.exclude.is_empty()
+        assert opts.hooks.post_clone is .None && opts.hooks.post_update is .None
     }
 }
 
@@ -172,7 +181,7 @@ test "selected settings are type checked before domain constraints" {
     }
 }
 
-test "hook precedence runs CLI, env, target table, then top level" {
+test "hook precedence runs CLI, target table, then top level" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -190,28 +199,18 @@ test "hook precedence runs CLI, env, target table, then top level" {
         let top_other = parse(argv(["org", "other"]))?
         assert top_other.hooks.post_clone == .Some("top-clone")
         assert top_other.hooks.post_update == .Some("top-update")
-        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
-        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
-        let env = parse(argv(["org", "acme"]))?
-        assert env.hooks.post_clone == .Some("env-clone")
-        assert env.hooks.post_update == .Some("env-update")
         let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone"]))?
         assert cli.hooks.post_clone == .Some("cli-clone")
-        assert cli.hooks.post_update == .Some("env-update")
+        assert cli.hooks.post_update == .Some("org-update")
         let cli_both = parse(argv(["user", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"]))?
         assert cli_both.hooks.post_clone == .Some("cli-clone")
         assert cli_both.hooks.post_update == .Some("cli-update")
         let cli_empty = parse(argv(["org", "acme", "--post-clone", "", "--post-update", ""]))?
         assert cli_empty.hooks.post_clone is .None && cli_empty.hooks.post_update is .None
-        std.sys.Env.Test.unset("MUSTER_POST_CLONE")
-        std.sys.Env.Test.unset("MUSTER_POST_UPDATE")
-        let target_again = parse(argv(["org", "acme"]))?
-        assert target_again.hooks.post_clone == .Some("org-clone")
-        assert target_again.hooks.post_update == .Some("org-update")
     }
 }
 
-test "empty env and empty target-table hooks disable lower levels" {
+test "empty target-table hooks disable lower levels" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -221,33 +220,22 @@ test "empty env and empty target-table hooks disable lower levels" {
         let target_empty = parse(argv(["org", "acme"]))?
         assert target_empty.hooks.post_clone is .None
         assert target_empty.hooks.post_update == .Some("top-update")
-        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "")
-        let env_empty = parse(argv(["org", "acme"]))?
-        assert env_empty.hooks.post_clone is .None && env_empty.hooks.post_update is .None
-        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
-        let env_wins = parse(argv(["org", "acme"]))?
-        assert env_wins.hooks.post_clone == .Some("env-clone")
-        assert env_wins.hooks.post_update is .None
         let user_top = parse(argv(["user", "acme", "--post-update", "cli-update"]))?
-        assert user_top.hooks.post_clone == .Some("env-clone")
+        assert user_top.hooks.post_clone == .Some("top-clone")
         assert user_top.hooks.post_update == .Some("cli-update")
     }
 }
 
-test "no-hooks bypasses env, config hooks and invalid hook TOML values" {
+test "no-hooks bypasses config hooks and invalid hook TOML values" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
         let path = "/home/test/.config/muster/config.toml"
         std.sys.write_text(path, "post_clone = 42\npost_update = true\n[org]\nacme = 'bad'")?
         assert parse_error(["org", "acme"])? == "org.acme must be a table in config.toml"
-        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
-        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
         let skipped = parse(argv(["org", "acme", "--no-hooks", "--include-archived",
             "--include-forks", "--visibility", "all", "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert skipped.hooks.post_clone is .None && skipped.hooks.post_update is .None
-        std.sys.Env.Test.unset("MUSTER_POST_CLONE")
-        std.sys.Env.Test.unset("MUSTER_POST_UPDATE")
         std.sys.write_text(path, "org = 'bad'\npost_clone = 42")?
         assert parse_error(["org", "acme"])? == "org must be a table in config.toml"
         let skipped_section = parse(argv(["org", "acme", "--no-hooks", "--include-archived",
@@ -330,11 +318,6 @@ test "non-table and non-string winning hook TOML values fail precisely" {
         let cli = parse(argv(["org", "acme", "--post-clone", "cli-clone", "--post-update", "cli-update"]))?
         assert cli.hooks.post_clone == .Some("cli-clone")
         assert cli.hooks.post_update == .Some("cli-update")
-        std.sys.Env.Test.set("MUSTER_POST_CLONE", "env-clone")
-        std.sys.Env.Test.set("MUSTER_POST_UPDATE", "env-update")
-        let env = parse(argv(["org", "acme"]))?
-        assert env.hooks.post_clone == .Some("env-clone")
-        assert env.hooks.post_update == .Some("env-update")
     }
 }
 
@@ -359,24 +342,7 @@ test "org and user target tables are isolated" {
     }
 }
 
-test "non-UTF-8 hook env values fail instead of falling through to config" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.Test.set("HOME", "/home/test")
-        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
-        let path = "/home/test/.config/muster/config.toml"
-        std.sys.write_text(path, "post_clone = 'top-clone'\npost_update = 'top-update'")?
-        std.sys.Env.Test.set_bytes("MUSTER_POST_CLONE", [255])?
-        assert parse_error(["user", "acme"])? == "MUSTER_POST_CLONE must be valid UTF-8"
-        std.sys.Env.Test.unset("MUSTER_POST_CLONE")
-        std.sys.Env.Test.set_bytes("MUSTER_POST_UPDATE", [255, 65])?
-        assert parse_error(["user", "acme"])? == "MUSTER_POST_UPDATE must be valid UTF-8"
-        let cli = parse(argv(["user", "acme", "--post-update", "cli-update"]))?
-        assert cli.hooks.post_update == .Some("cli-update")
-        assert cli.hooks.post_clone == .Some("top-clone")
-    }
-}
-
-test "filter precedence runs CLI, env, target table, then top level" {
+test "filter precedence runs CLI, target table, then top level" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -396,26 +362,16 @@ test "filter precedence runs CLI, env, target table, then top level" {
         assert top.filter.include_archived && !top.filter.include_forks
         assert top.filter.visibility is .Public
         assert top.filter.include.len() == 1 && top.filter.include[0].text == "top-*"
-        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
-        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
-        std.sys.Env.Test.set("MUSTER_VISIBILITY", "internal")
-        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-a,env-b")
-        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
-        let env = parse(argv(["org", "acme"]))?
-        assert env.filter.include_archived && !env.filter.include_forks
-        assert env.filter.visibility is .Internal
-        assert env.filter.include.len() == 2 && env.filter.include[1].text == "env-b"
-        assert env.filter.exclude.len() == 1 && env.filter.exclude[0].text == "env-secret"
-        let cli = parse(argv(["org", "acme", "--no-include-archived", "--include-forks",
+        let cli = parse(argv(["org", "acme", "--include-archived", "--no-include-forks",
             "--visibility", "public", "--include", "cli-*", "--exclude", "cli-secret"]))?
-        assert !cli.filter.include_archived && cli.filter.include_forks
+        assert cli.filter.include_archived && !cli.filter.include_forks
         assert cli.filter.visibility is .Public
         assert cli.filter.include.len() == 1 && cli.filter.include[0].text == "cli-*"
         assert cli.filter.exclude.len() == 1 && cli.filter.exclude[0].text == "cli-secret"
     }
 }
 
-test "empty env, CLI and target-table filter lists clear lower levels" {
+test "empty CLI and target-table filter lists clear lower levels" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -425,22 +381,16 @@ test "empty env, CLI and target-table filter lists clear lower levels" {
         assert target.filter.include.is_empty() && target.filter.exclude.is_empty()
         let top = parse(argv(["user", "acme"]))?
         assert top.filter.include.len() == 1 && top.filter.exclude.len() == 1
-        std.sys.Env.Test.set("MUSTER_INCLUDE", "")
-        std.sys.Env.Test.set("MUSTER_EXCLUDE", "")
-        let env_empty = parse(argv(["user", "acme"]))?
-        assert env_empty.filter.include.is_empty() && env_empty.filter.exclude.is_empty()
-        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-*")
-        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
         let cli_include = parse(argv(["user", "acme", "--include", ""]))?
         assert cli_include.filter.include.is_empty()
-        assert cli_include.filter.exclude.len() == 1 && cli_include.filter.exclude[0].text == "env-secret"
+        assert cli_include.filter.exclude.len() == 1 && cli_include.filter.exclude[0].text == "top-secret"
         let cli_exclude = parse(argv(["user", "acme", "--exclude", ""]))?
         assert cli_exclude.filter.exclude.is_empty()
-        assert cli_exclude.filter.include.len() == 1 && cli_exclude.filter.include[0].text == "env-*"
+        assert cli_exclude.filter.include.len() == 1 && cli_exclude.filter.include[0].text == "top-*"
     }
 }
 
-test "filter CLI and env winners skip invalid TOML and invalid env values" {
+test "filter CLI winners skip invalid TOML values" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
@@ -452,69 +402,8 @@ test "filter CLI and env winners skip invalid TOML and invalid env values" {
         assert cli.filter.include_archived && !cli.filter.include_forks
         assert cli.filter.visibility is .Public
         assert cli.filter.include.len() == 1 && cli.filter.include[0].text == "cli-*"
-        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
-        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
-        std.sys.Env.Test.set("MUSTER_VISIBILITY", "internal")
-        std.sys.Env.Test.set("MUSTER_INCLUDE", "env-*")
-        std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
-        let env = parse(argv(["org", "acme"]))?
-        assert env.filter.include_archived && !env.filter.include_forks
-        assert env.filter.visibility is .Internal
-        assert env.filter.include.len() == 1 && env.filter.exclude.len() == 1
-        std.sys.Env.Test.unset("MUSTER_INCLUDE_ARCHIVED")
-        std.sys.Env.Test.unset("MUSTER_INCLUDE_FORKS")
-        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
-        std.sys.Env.Test.unset("MUSTER_INCLUDE")
-        std.sys.Env.Test.unset("MUSTER_EXCLUDE")
         assert parse_error(["org", "acme", "--post-clone", "x", "--post-update", "y",
             "--include-archived"])? == "include_forks must be a boolean in config.toml"
-        std.sys.write_text(path, "visibility = 'public'")?
-        std.sys.Env.Test.set_bytes("MUSTER_VISIBILITY", [255])?
-        let cli_visibility = parse(argv(["user", "a", "--visibility", "private"]))?
-        assert cli_visibility.filter.visibility is .Private
-        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
-        std.sys.Env.Test.set_bytes("MUSTER_INCLUDE", [255])?
-        let cli_include = parse(argv(["user", "a", "--include", "cli-*"]))?
-        assert cli_include.filter.include.len() == 1
-        std.sys.Env.Test.unset("MUSTER_INCLUDE")
-        std.sys.Env.Test.set_bytes("MUSTER_INCLUDE_ARCHIVED", [255])?
-        let cli_archived = parse(argv(["user", "a", "--include-archived"]))?
-        assert cli_archived.filter.include_archived
-        std.sys.Env.Test.unset("MUSTER_INCLUDE_ARCHIVED")
-    }
-}
-
-test "invalid winning filter env values fail precisely" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
-        std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "bad")
-        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE_ARCHIVED must be a boolean"
-        std.sys.Env.Test.unset("MUSTER_INCLUDE_ARCHIVED")
-        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "bad")
-        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE_FORKS must be a boolean"
-        std.sys.Env.Test.unset("MUSTER_INCLUDE_FORKS")
-        std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "")
-        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE_FORKS must be a boolean"
-        std.sys.Env.Test.unset("MUSTER_INCLUDE_FORKS")
-        std.sys.Env.Test.set("MUSTER_VISIBILITY", "hidden")
-        assert parse_error(["user", "a"])? ==
-            "MUSTER_VISIBILITY must be all, public, private, or internal"
-        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
-        std.sys.Env.Test.set("MUSTER_INCLUDE", "a,,b")
-        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE contains an invalid pattern"
-        std.sys.Env.Test.set("MUSTER_INCLUDE", ",a")
-        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE contains an invalid pattern"
-        std.sys.Env.Test.set("MUSTER_INCLUDE", "a\nb")
-        assert parse_error(["user", "a"])? == "MUSTER_INCLUDE contains an invalid pattern"
-        std.sys.Env.Test.unset("MUSTER_INCLUDE")
-        std.sys.Env.Test.set("MUSTER_EXCLUDE", "a,,b")
-        assert parse_error(["user", "a"])? == "MUSTER_EXCLUDE contains an invalid pattern"
-        std.sys.Env.Test.unset("MUSTER_EXCLUDE")
-        for key in ["MUSTER_INCLUDE_ARCHIVED", "MUSTER_INCLUDE_FORKS", "MUSTER_VISIBILITY",
-            "MUSTER_INCLUDE", "MUSTER_EXCLUDE"] {
-            std.sys.Env.Test.set_bytes(key, [255])?
-            assert parse_error(["user", "a"])? == "$key must be valid UTF-8"
-            std.sys.Env.Test.unset(key)
-        }
     }
 }
 
@@ -714,13 +603,9 @@ test "bare sync validates winning settings for every target" {
         std.sys.write_text(path, "[org.first]\n[user.Second]\nvisibility = 'hidden'")?
         assert bare_parse_error()? ==
             "user.Second.visibility in config.toml must be all, public, private, or internal"
-        std.sys.Env.Test.set("MUSTER_VISIBILITY", "public")
-        let targets = parse_bare(RootOptions {})?
-        assert targets.len() == 2 && targets[1].filter.visibility is .Public
-        std.sys.Env.Test.unset("MUSTER_VISIBILITY")
+        std.sys.write_text(path, "[org.first]\n[user.Second]")?
         std.sys.Env.Test.set("MUSTER_VERBOSE", "bad")
         assert bare_parse_error()? == "MUSTER_VERBOSE must be a boolean"
-        std.sys.Env.Test.set("MUSTER_VISIBILITY", "public")
         let flagged = parse_bare(RootOptions { verbose: true })?
         assert flagged.len() == 2 && flagged[0].verbose && flagged[1].verbose
     }
