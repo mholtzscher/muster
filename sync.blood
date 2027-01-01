@@ -2,7 +2,7 @@ namespace muster
 
 pub fn sync(options: Options) -> Report
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-        std.sys.Clock, std.sys.Tty, std.tasks.Tasks }
+        std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
     let progress = progress_enabled()
@@ -127,7 +127,7 @@ priv fn stdout(text: str) needs { std.sys.Stdio } fails { RunError } {
 }
 
 priv fn discover_with_progress(target: Target, login: str, color: bool) -> Discovery
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc, std.tasks.Tasks } fails { RunError } {
     let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
     let display = start_progress(phase, color)?
     let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)

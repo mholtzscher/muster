@@ -10,7 +10,7 @@ priv fn show_discovery_progress(progress: bool, login: str) -> bool {
 }
 
 priv fn wait_for_check<T>(channel: std.sync.Channel<T>, checked: u64, total: u64, active: Vec<ActiveRepo>, color: bool)
-    -> T needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    -> T needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
     if active.is_empty() {
         return channel.recv() catch {
             std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
@@ -21,7 +21,7 @@ priv fn wait_for_check<T>(channel: std.sync.Channel<T>, checked: u64, total: u64
     wait_with_progress(channel, phase, move display)?
 }
 
-priv fn terminal_columns() -> u64 needs { std.sys.Tty } {
+priv fn terminal_columns() -> u64 needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(1)
     let size = try std.sys.Tty.winsize(fd)
     let _ = std.os.into_raw(move fd)
@@ -70,7 +70,7 @@ priv fn colored_spinner(text: str, frame: str) -> str {
 }
 
 priv fn start_progress(phase: Progress, color: bool) -> ProgressDisplay
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
     let columns = terminal_columns()
     let now_ns = std.sys.Clock.now()
     let text = render_progress(phase, now_ns, columns)
@@ -83,7 +83,7 @@ priv fn start_progress(phase: Progress, color: bool) -> ProgressDisplay
 
 priv fn wait_with_progress<T>(channel: std.sync.Channel<T>, phase: Progress,
     move initial: ProgressDisplay) -> T
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { RunError } {
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
     let display = move initial
     loop {
         let event = channel.recv_timeout(SPINNER_TICK_NS)

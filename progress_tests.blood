@@ -141,7 +141,7 @@ test "discovery progress requires an enabled terminal and a valid login" {
 
 test "discovery clears its line before returning an error, cyan only when colored" {
     for color in [false, true] {
-        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
+        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed, std.os.Libc } {
             let phase = Progress.Discovering { login: "owner", start_ns: std.sys.Clock.now() }
             let display = start_progress(phase, color)?
             let visible_width = display.width
