@@ -101,6 +101,25 @@ priv fn linked_worktree_conflict(path: str) -> Option<muster.ConflictReason>
     .None
 }
 
+priv fn parse_local_config(raw: str) -> (Vec<str>, Vec<(str, str)>) {
+    let origins: Vec<str> = []
+    let branches: Vec<(str, str)> = []
+    for record in std.text.split_views(raw, "\0") {
+        if record.is_empty() { continue }
+        if record == "remote.origin.url" {
+            origins.push("")
+            continue
+        }
+        let .Ok(pair) = try std.text.split_once(record, "\n") else { continue }
+        if pair.before == "remote.origin.url" {
+            origins.push(move pair.after)
+        } else {
+            branches.push((move pair.before, move pair.after))
+        }
+    }
+    (origins, branches)
+}
+
 pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
     if !valid_path(path) || path.ends_with("/") { return .Conflict(.UnsafePath) }
@@ -110,15 +129,18 @@ pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
     let .Some(metadata) = entry_stat(dir)? else { return .Conflict(.NotRepository) }
     if !(metadata.kind is .Dir) { return .Conflict(.UnsafePath) }
     if entry_stat("$dir/HEAD")?.is_none() { return .Conflict(.UnsafePath) }
-    let raw = probe_git(path, ["config", "--local", "--get-all", "remote.origin.url"]) catch {
+    let raw = probe_git(path, ["config", "--local", "-z", "--get-regexp",
+        r"^(remote\.origin\.url|branch\..*\.(remote|merge))$"]) catch {
         e => fail .InspectFailed(e),
     }
-    let .Some(url) = raw else { return .Conflict(.OriginMissing) }
-    if !url.ends_with("\n") || !matches_origin(id, url[..url.len() - 1]) {
+    let .Some(text) = raw else { return .Conflict(.OriginMissing) }
+    let (origins, branch_config) = parse_local_config(text)
+    if origins.is_empty() { return .Conflict(.OriginMissing) }
+    if origins.len() != 1 || !matches_origin(id, origins[0]) {
         return .Conflict(.OriginMismatch)
     }
     if linked_worktree_conflict(path) is .Some(reason) { return .Conflict(reason) }
-    .MatchingClone(LocalClone { id: id.clone(), path: path.clone() })
+    .MatchingClone(LocalClone { id: id.clone(), path: path.clone(), branch_config })
 }
 
 pub fn in_progress_operation(repo: LocalClone) -> Option<str> needs { std.sys.Fs } {
@@ -146,7 +168,30 @@ priv fn parse_commit_id(raw: str) -> CommitId fails { muster.Diagnostic } {
     CommitId { value: raw.clone() }
 }
 
-priv fn parse_checkout_status(text: str) -> muster.Checkout fails { muster.Diagnostic } {
+priv fn verify_branch_tracking(branch_config: [(str, str)], name: str,
+    move status_upstream: Option<str>) -> Option<muster.Tracking> {
+    let .Some(up) = status_upstream else { return .None }
+    if up != "origin/$name" { return .Some(.Other(up)) }
+    let remote_key = "branch.$name.remote"
+    let merge_key = "branch.$name.merge"
+    let remotes: Vec<str> = []
+    let merges: Vec<str> = []
+    for (k, v) in branch_config {
+        if k == remote_key { remotes.push(v.clone()) }
+        else if k == merge_key { merges.push(v.clone()) }
+    }
+    if remotes.len() == 1 && remotes[0] == "origin" &&
+        merges.len() == 1 && merges[0] == "refs/heads/$name" {
+        return .Some(.Expected)
+    }
+    if remotes.len() == 1 && merges.len() == 1 {
+        let merge_short = std.text.strip_prefix(merges[0], "refs/heads/") ?? merges[0].clone()
+        return .Some(.Other("${remotes[0]}/$merge_short"))
+    }
+    .Some(.Other(up))
+}
+
+priv fn parse_checkout_status(text: str, branch_config: [(str, str)]) -> muster.Checkout fails { muster.Diagnostic } {
     let oid: Option<str> = .None
     let head_name: Option<str> = .None
     let upstream: Option<str> = .None
@@ -171,10 +216,7 @@ priv fn parse_checkout_status(text: str) -> muster.Checkout fails { muster.Diagn
         .Unborn
     } else {
         let commit = parse_commit_id(oid_value)?
-        let tracking: Option<muster.Tracking> = match upstream {
-            .None => .None,
-            .Some(up) => if up == "origin/$name" { .Some(.Expected) } else { .Some(.Other(up)) },
-        }
+        let tracking = verify_branch_tracking(branch_config, name, move upstream)
         .Branch(muster.Branch { name, commit, tracking })
     }
     muster.Checkout { head, changes }
@@ -186,7 +228,7 @@ pub fn checkout(repo: LocalClone) -> muster.Checkout
         "--branch", "--untracked-files=no", "--ignore-submodules=none"], repo.path) catch {
         e => fail .InspectFailed(e),
     }
-    parse_checkout_status(text) catch {
+    parse_checkout_status(text, repo.branch_config.view_of()) catch {
         e => fail .InspectFailed(e),
     }
 }

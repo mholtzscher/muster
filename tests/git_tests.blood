@@ -561,7 +561,7 @@ test "checkout guards" {
         assert !std.sys.Fs.exists("$empty/tracked")?
         assert f.git(empty, ["branch", "--list"])? == ""
         f.rows.clear()
-        let names = ["dirty", "staged", "detached", "feature", "renamed", "wrong", "unset", "busy"]
+        let names = ["dirty", "staged", "detached", "feature", "renamed", "wrong", "localup", "unset", "busy"]
         let paths: Vec<str> = []
         for name in names {
             paths.push(f.add(name)?)
@@ -575,6 +575,9 @@ test "checkout guards" {
         f.git("$owner/detached", ["checkout", "--detach"])?
         f.git("$owner/feature", ["checkout", "-b", "work"])?
         f.git("$owner/wrong", ["config", "branch.main.merge", "refs/heads/other"])?
+        f.git("$owner/localup", ["branch", "origin/main"])?
+        f.git("$owner/localup", ["config", "branch.main.remote", "."])?
+        f.git("$owner/localup", ["config", "branch.main.merge", "refs/heads/origin/main"])?
         f.git("$owner/unset", ["branch", "--unset-upstream"])?
         write("$owner/busy/.git/MERGE_HEAD", "${f.head(f.seed)?}\n")?
         f.commit(f.seed, "advance", "remote")?

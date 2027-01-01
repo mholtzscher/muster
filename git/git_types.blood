@@ -3,6 +3,7 @@ namespace muster.git
 pub struct LocalClone {
     priv id: muster.identity.RepoId,
     priv path: str,
+    priv branch_config: Vec<(str, str)> = [],
 }
 
 @derive(std.Eq)

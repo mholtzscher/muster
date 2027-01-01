@@ -105,3 +105,38 @@ test "fetch isolates default ref and compares rewritten history" {
         assert checkout(repo)?.head is .Branch(b3) && b3.tracking is .Some(.Other(_))
     }
 }
+
+test "checkout rejects local branch named origin/main and multi-valued merge config" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close() ?? ()
+        let root = temp.path().clone()
+        let id = muster.identity.RepoId.new("org", "repo")?
+        fixture_git(root, ["init", "-b", "main"])?
+        fixture_git(root, ["remote", "add", "origin", "https://github.com/org/repo.git"])?
+        fixture_commit(root, "base")?
+        fixture_git(root, ["branch", "origin/main"])?
+        fixture_git(root, ["branch", "--set-upstream-to=origin/main", "main"])?
+        let .MatchingClone(local_tracking) = inspect(id, root)? else {
+            assert false
+            return
+        }
+        assert checkout(local_tracking)?.head is .Branch(b) && b.tracking is .Some(.Other("./origin/main"))
+
+        fixture_git(root, ["branch", "-D", "origin/main"])?
+        fixture_git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])?
+        fixture_git(root, ["branch", "--set-upstream-to=origin/main", "main"])?
+        let .MatchingClone(valid) = inspect(id, root)? else {
+            assert false
+            return
+        }
+        assert checkout(valid)?.head is .Branch(b2) && b2.tracking is .Some(.Expected)
+
+        fixture_git(root, ["config", "--add", "branch.main.merge", "refs/heads/other"])?
+        let .MatchingClone(multi) = inspect(id, root)? else {
+            assert false
+            return
+        }
+        assert checkout(multi)?.head is .Branch(b3) && b3.tracking is .Some(.Other(_))
+    }
+}
