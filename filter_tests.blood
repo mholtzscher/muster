@@ -81,10 +81,21 @@ test "glob question mark matches exactly one character" {
     assert !glob_matches("?", "éé")?
 }
 
+@budget(max_heap_allocs: 0)
+priv fn matches_zero_alloc(pattern: view GlobPattern, name: view str) -> bool {
+    pattern.matches(name)
+}
+
 test "repeated stars do not hang on pathological patterns" {
     assert glob_matches("*a*a*a*b", "aaab")?
     assert !glob_matches("*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
     assert !glob_matches("*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    let ascii = GlobPattern.new("*Docs-??*")?
+    assert matches_zero_alloc(ascii, "my-docs-v1-guide")
+    assert !matches_zero_alloc(ascii, "my-docs-1")
+    let unicode = GlobPattern.new("*é-?*")?
+    assert matches_zero_alloc(unicode, "café-éxtra")
+    assert !matches_zero_alloc(unicode, "café-")
 }
 
 test "visibility filter parses case-insensitively and rejects unknown values" {
@@ -162,18 +173,18 @@ test "apply_filter preserves order and counts excluded repositories" {
         sample_repo("gamma", false, true, .Public)?,
         sample_repo("delta", false, false, .Private)?,
     ]
-    let defaults = apply_filter(repos, sample_filter())
+    let defaults = apply_filter(repos.clone(), sample_filter())
     assert defaults.matched.len() == 3 && defaults.excluded == 1
     assert defaults.matched[0].id.name() == "alpha"
     assert defaults.matched[1].id.name() == "gamma"
     assert defaults.matched[2].id.name() == "delta"
     let none = sample_filter()
     none.include = sample_patterns(["zzz-*"])?
-    let empty = apply_filter(repos, none)
+    let empty = apply_filter(repos.clone(), none)
     assert empty.matched.is_empty() && empty.excluded == 4
     let everything = sample_filter()
     everything.include_archived = true
-    let all = apply_filter(repos, everything)
+    let all = apply_filter(move repos, everything)
     assert all.matched.len() == 4 && all.excluded == 0
     assert all.matched[3].id.name() == "delta"
     let no_repos = apply_filter([], sample_filter())

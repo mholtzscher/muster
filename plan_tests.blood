@@ -1,57 +1,57 @@
-namespace muster.git
+namespace muster
 
-priv fn observed(relation: muster.Relation) -> muster.Comparison {
-    muster.Comparison {
-        local: CommitId { value: "a81fc23000000000000000000000000000000000" },
-        remote: CommitId { value: "d932abc000000000000000000000000000000000" },
+priv fn observed(relation: Relation) -> Comparison {
+    Comparison {
+        local: muster.git.plan_commit("a81fc23000000000000000000000000000000000"),
+        remote: muster.git.plan_commit("d932abc000000000000000000000000000000000"),
         relation,
     }
 }
 
 test "inspection stops clone-only work at a verified clone" {
     let id = muster.identity.RepoId.new("org", "repo")?
-    let repo = LocalClone { id, path: "repo" }
-    assert muster.decide_inspection(.CloneOnly, .Missing) is .Clone
-    assert muster.decide_inspection(.ForceUpdate, .Conflict(.UnsafePath)) is .Block(.Conflict(.UnsafePath))
-    assert muster.decide_inspection(.CloneOnly, .MatchingClone(repo.clone())) is .Skip(.AlreadyCloned)
-    assert muster.decide_inspection(.Sync, .MatchingClone(repo)) is .InspectCheckout(_)
+    let repo = muster.git.plan_clone(move id, "repo")
+    assert decide_inspection(.CloneOnly, .Missing) is .Clone
+    assert decide_inspection(.ForceUpdate, .Conflict(.UnsafePath)) is .Block(.Conflict(.UnsafePath))
+    assert decide_inspection(.CloneOnly, .MatchingClone(repo.clone())) is .Skip(.AlreadyCloned)
+    assert decide_inspection(.Sync, .MatchingClone(repo)) is .InspectCheckout(_)
 }
 
 test "checkout checks head and upstream before considering edits" {
     let id = muster.identity.RepoId.new("org", "repo")?
-    let repo = muster.Repository { id, default_branch: .None, archived: false, fork: false, visibility: .Public }
-    let checkout = muster.Checkout { head: .Unborn, changes: .Modified }
-    assert muster.decide_checkout(repo, checkout) is .Skip(.UnbornBranch)
+    let repo = Repository { id, default_branch: .None, archived: false, fork: false, visibility: .Public }
+    let checkout = Checkout { head: .Unborn, changes: .Modified }
+    assert decide_checkout(repo, checkout) is .Skip(.UnbornBranch)
     checkout.head = .Detached
-    assert muster.decide_checkout(repo, checkout) is .Block(.DetachedHead)
-    checkout.head = .Branch(muster.Branch { name: "main", tracking: .None })
-    assert muster.decide_checkout(repo, checkout) is .Block(.UnknownDefaultBranch)
+    assert decide_checkout(repo, checkout) is .Block(.DetachedHead)
+    checkout.head = .Branch(Branch { name: "main", tracking: .None })
+    assert decide_checkout(repo, checkout) is .Block(.UnknownDefaultBranch)
     repo.default_branch = .Some("dev")
-    assert muster.decide_checkout(repo, checkout) is .Block(.NonDefaultBranch { .. })
+    assert decide_checkout(repo, checkout) is .Block(.NonDefaultBranch { .. })
     repo.default_branch = .Some("main")
-    assert muster.decide_checkout(repo, checkout) is .Block(.MissingUpstream)
-    checkout.head = .Branch(muster.Branch { name: "main", tracking: .Other("fork/main") })
-    assert muster.decide_checkout(repo, checkout) is .Block(.UnexpectedUpstream(_))
-    checkout.head = .Branch(muster.Branch { name: "main", tracking: .Expected })
-    assert muster.decide_checkout(repo, checkout) is .Fetch
+    assert decide_checkout(repo, checkout) is .Block(.MissingUpstream)
+    checkout.head = .Branch(Branch { name: "main", tracking: .Other("fork/main") })
+    assert decide_checkout(repo, checkout) is .Block(.UnexpectedUpstream(_))
+    checkout.head = .Branch(Branch { name: "main", tracking: .Expected })
+    assert decide_checkout(repo, checkout) is .Fetch
 }
 
 test "edits block updates but not current branches" {
-    assert muster.decide_update(.Sync, "main", observed(.Current), .Modified) is .Skip(.UpToDate)
-    assert muster.decide_update(.Sync, "main", observed(.Behind(1)), .Modified) is .Block(.DirtyWorkingTree)
-    let action = muster.decide_update(.ForceUpdate, "main", observed(.Behind(1)), .Clean)
+    assert decide_update(.Sync, "main", observed(.Current), .Modified) is .Skip(.UpToDate)
+    assert decide_update(.Sync, "main", observed(.Behind(1)), .Modified) is .Block(.DirtyWorkingTree)
+    let action = decide_update(.ForceUpdate, "main", observed(.Behind(1)), .Clean)
     assert action is .FastForward(_)
-    assert muster.check_safety(move action, .Indeterminate(.Merge)) is .Block(.IndeterminateSafety(.Merge))
+    assert check_safety(move action, .Indeterminate(.Merge)) is .Block(.IndeterminateSafety(.Merge))
 }
 
 test "only force discards local commits and only after checking collisions" {
-    let both: muster.Relation = .Diverged { ahead: 2, behind: 4 }
-    assert muster.decide_update(.Sync, "main", observed(.Ahead(3)), .Clean) is .Block(.Ahead(3))
-    assert muster.decide_update(.Sync, "main", observed(both), .Clean) is .Block(.Diverged { ahead: 2, behind: 4 })
-    assert muster.decide_update(.ForceUpdate, "main", observed(both), .Modified) is .Block(.DirtyWorkingTree)
-    let action = muster.decide_update(.ForceUpdate, "main", observed(both), .Clean)
-    assert muster.check_safety(action.clone(), .Collision(["file"])) is .Block(.FileCollision(_))
-    let .Reset(plan) = muster.check_safety(move action, .Safe) else { assert false; return }
+    let both: Relation = .Diverged { ahead: 2, behind: 4 }
+    assert decide_update(.Sync, "main", observed(.Ahead(3)), .Clean) is .Block(.Ahead(3))
+    assert decide_update(.Sync, "main", observed(both), .Clean) is .Block(.Diverged { ahead: 2, behind: 4 })
+    assert decide_update(.ForceUpdate, "main", observed(both), .Modified) is .Block(.DirtyWorkingTree)
+    let action = decide_update(.ForceUpdate, "main", observed(both), .Clean)
+    assert check_safety(action.clone(), .Collision(["file"])) is .Block(.FileCollision(_))
+    let .Reset(plan) = check_safety(move action, .Safe) else { assert false; return }
     assert plan.commits_to_discard == 2
     assert plan.update.branch == "main"
     assert plan.update.current_commit.value() == observed(both).local.value()
@@ -60,7 +60,17 @@ test "only force discards local commits and only after checking collisions" {
 
 test "reset preview abbreviates pinned IDs and reports discarded commits" {
     let id = muster.identity.RepoId.new("org", "worker")?
-    let action = muster.decide_update(.ForceUpdate, "main", observed(.Ahead(1)), .Clean)
+    let action = decide_update(.ForceUpdate, "main", observed(.Ahead(1)), .Clean)
     let .Reset(plan) = action else { assert false; return }
-    assert muster.render_reset(id, plan) == "worker  main  a81fc23 -> d932abc  1 local commit"
+    assert render_reset(id, plan) == "worker  main  a81fc23 -> d932abc  1 local commit"
+}
+
+namespace muster.git
+
+priv fn plan_commit(value: str) -> CommitId {
+    CommitId { value: value.clone() }
+}
+
+priv fn plan_clone(move id: muster.identity.RepoId, path: str) -> LocalClone {
+    LocalClone { id, path: path.clone() }
 }

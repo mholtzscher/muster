@@ -47,8 +47,10 @@ priv fn section_entries(file: toml.Value, section: str) -> Vec<toml.Entry> fails
 
 priv fn resolve_options(move target: Target, move flags: SyncOptions,
     file: toml.Value) -> Options needs { std.sys.Env } fails { RunError } {
-    let (section, login) = target_parts(target)
-    let layers = ConfigLayers { section, login }
+    let layers = ConfigLayers {
+        section: target.section(),
+        login: target.login().to_owned(),
+    }
     resolve_options_with_layers(move target, move flags, file, mut layers)?
 }
 
@@ -156,13 +158,6 @@ priv struct ConfigLayers {
     section: str,
     login: str,
     target: TargetTable = .Pending,
-}
-
-priv fn target_parts(target: Target) -> (str, str) {
-    match target {
-        .Org(name) => ("org", name.clone()),
-        .User(name) => ("user", name.clone()),
-    }
 }
 
 priv fn find_target_table(file: toml.Value, section: str, login: str) -> Option<toml.Value> fails { RunError } {
@@ -274,8 +269,8 @@ priv fn parse_visibility(source: VisibilitySource) -> VisibilityFilter fails { R
 
 priv fn checked_patterns(values: Vec<str>, message: str) -> Vec<GlobPattern> fails { RunError } {
     let patterns: Vec<GlobPattern> = []
-    for i in 0..values.len() {
-        let pattern = GlobPattern.new(values[i]) catch {
+    for value in values {
+        let pattern = GlobPattern.new(value) catch {
             PatternError.Empty | PatternError.Invalid =>
                 fail .InvalidOptions(message.clone()),
         }
@@ -326,16 +321,16 @@ priv fn resolve_filter_list(cli_values: Vec<str>, env_name: str, key: str,
         return checked_patterns(v.split(","), "$env_name contains an invalid pattern")?
     }
     let .Some(hit) = layers.lookup(file, key)? else { return [] }
-    let label = hit.label.clone()
-    let .Array(items) = hit.value else {
+    let ConfigHit { label, value } = move hit
+    let .Array(items) = move value else {
         fail .InvalidOptions("$label must be a list of strings in config.toml")
     }
     let values: Vec<str> = []
-    for i in 0..items.len() {
-        let .Str(s) = items[i].clone() else {
+    for item in move items {
+        let .Str(s) = move item else {
             fail .InvalidOptions("$label must be a list of strings in config.toml")
         }
-        values.push(s)
+        values.push(move s)
     }
     checked_patterns(values, "$label in config.toml contains an invalid pattern")?
 }

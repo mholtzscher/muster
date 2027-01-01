@@ -1,27 +1,41 @@
 namespace muster
 
-pub type WorkerCount = u64 where self > 0
+priv type WorkerCount = u64 where self > 0
 pub type CommitCount = u64 where self > 0
 
-pub enum Target { User(str), Org(str) }
+@derive(std.Eq)
+priv enum Target { User(str), Org(str) }
 
-@derive(Copy)
-pub enum Mode { Sync, CloneOnly, ForceUpdate }
-
-@derive(Copy)
-pub enum Protocol { Ssh, Https }
-
-pub struct Options {
-    pub target: Target,
-    pub directory: str,
-    pub mode: Mode,
-    pub filter: RepoFilter,
-    pub workers: WorkerCount,
-    pub verbose: bool,
-    pub hooks: Hooks,
+pub fn Target.login(target: Target) -> view str {
+    match target {
+        .User(name) | .Org(name) => name,
+    }
 }
 
-@derive(Copy)
+pub fn Target.section(target: Target) -> str {
+    match target {
+        .User(_) => "user",
+        .Org(_) => "org",
+    }
+}
+
+@derive(Copy, std.Eq)
+priv enum Mode { Sync, CloneOnly, ForceUpdate }
+
+@derive(Copy, std.Eq)
+pub enum Protocol { Ssh, Https }
+
+priv struct Options {
+    priv target: Target,
+    priv directory: str,
+    priv mode: Mode,
+    priv filter: RepoFilter,
+    priv workers: WorkerCount,
+    priv verbose: bool,
+    priv hooks: Hooks,
+}
+
+@derive(Copy, std.Eq)
 pub enum Visibility { Public, Private, Internal }
 
 pub struct Repository {
@@ -32,9 +46,9 @@ pub struct Repository {
     pub visibility: Visibility,
 }
 
-pub struct Discovery {
-    pub repositories: Vec<Repository>,
-    pub protocol: Protocol,
+priv struct Discovery {
+    priv repositories: Vec<Repository>,
+    priv protocol: Protocol,
 }
 
 pub enum LocalState {
@@ -66,7 +80,7 @@ pub struct Branch {
 
 pub enum Tracking { None, Other(str), Expected }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum TrackedChanges { Clean, Modified }
 
 pub struct Comparison {
@@ -75,7 +89,7 @@ pub struct Comparison {
     pub relation: Relation,
 }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum Relation {
     Current,
     Behind(CommitCount),
@@ -83,7 +97,7 @@ pub enum Relation {
     Diverged { ahead: CommitCount, behind: CommitCount },
 }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum CheckoutSetting { SparseCheckout, IgnoreCase }
 
 pub fn CheckoutSetting.key(setting: CheckoutSetting) -> str {
@@ -132,14 +146,14 @@ pub enum OverwriteSafety {
     Indeterminate(SafetyReason),
 }
 
-pub enum InspectionDecision {
+priv enum InspectionDecision {
     Clone,
     InspectCheckout(muster.git.LocalClone),
     Skip(SkipReason),
     Block(BlockReason),
 }
 
-pub enum CheckoutDecision {
+priv enum CheckoutDecision {
     Fetch,
     Skip(SkipReason),
     Block(BlockReason),
@@ -156,7 +170,7 @@ pub struct ResetPlan {
     pub commits_to_discard: CommitCount,
 }
 
-pub enum Action {
+priv enum Action {
     Clone,
     FastForward(UpdatePlan),
     Reset(ResetPlan),
@@ -164,8 +178,8 @@ pub enum Action {
     Block(BlockReason),
 }
 
-@derive(Copy)
-pub enum SkipReason {
+@derive(Copy, std.Eq)
+priv enum SkipReason {
     AlreadyCloned,
     UpToDate,
     UnbornBranch,
@@ -200,22 +214,22 @@ pub enum ProcessFailure {
     InvalidOutput,
 }
 
-pub struct Hooks {
-    pub post_clone: Option<str>,
-    pub post_update: Option<str>,
+priv struct Hooks {
+    priv post_clone: Option<str>,
+    priv post_update: Option<str>,
 }
 
 pub fn Hooks.none() -> Hooks {
     Hooks { post_clone: .None, post_update: .None }
 }
 
-pub struct HookFailure {
-    pub failure: ProcessFailure,
-    pub last_line: str,
-    pub stderr_tail: str,
+priv struct HookFailure {
+    priv failure: ProcessFailure,
+    priv last_line: str,
+    priv stderr_tail: str,
 }
 
-pub enum HookStatus {
+priv enum HookStatus {
     NotRun,
     Ok,
     Failed(HookFailure),
@@ -286,12 +300,12 @@ pub enum RepoError {
     FilesystemFailed(str),
 }
 
-pub enum JobResult {
+priv enum JobResult {
     Complete(RepoResult),
     PendingReset { repo: muster.git.LocalClone, plan: ResetPlan },
 }
 
-pub enum Outcome {
+priv enum Outcome {
     Cloned(HookStatus),
     FastForwarded { commits: CommitCount, hook: HookStatus },
     Reset(HookStatus),
@@ -316,13 +330,13 @@ pub fn Outcome.is_error(outcome: Outcome) -> bool {
     }
 }
 
-pub struct RepoResult {
-    pub id: muster.identity.RepoId,
-    pub outcome: Outcome,
+priv struct RepoResult {
+    priv id: muster.identity.RepoId,
+    priv outcome: Outcome,
 }
 
-pub struct Report {
-    pub results: Vec<RepoResult>,
-    pub filtered: u64,
-    pub elapsed_ns: u64,
+priv struct Report {
+    priv results: Vec<RepoResult>,
+    priv filtered: u64,
+    priv elapsed_ns: u64,
 }

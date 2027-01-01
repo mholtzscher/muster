@@ -41,8 +41,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
                     },
                     .Err(err) => {
                         if err is .OutputFailed(_) { fail err }
-                        let (_, login) = target_parts(options.target)
-                        let text = "$login: ${render_run_error(err)}\n"
+                        let text = "${options.target.login()}: ${render_run_error(err)}\n"
                         write_stderr(text)?
                         status = 2
                     },

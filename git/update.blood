@@ -28,32 +28,35 @@ priv struct CaseCheck {
     issue: Option<muster.SafetyReason>,
 }
 
-priv fn path_has_non_ascii(path: str) -> bool {
+priv fn lower_ascii_only(path: view str) -> Option<str> {
+    let b = std.text.Builder.with_capacity(path.len())
     for i in 0..path.len() {
-        if path.byte(i) >= 128 { return true }
+        let byte = path.byte(i)
+        if byte >= 128 { return .None }
+        b.push_byte(std.text.ascii_lower(byte))
     }
-    false
+    .Some(std.text.Builder.finish(move b))
 }
 
 // Case-insensitive filesystems alias paths that differ only by ASCII case.
 // Reject non-ASCII names and any prefix whose original spelling conflicts.
-priv fn check_case_path(mut check: CaseCheck, path: str) {
+priv fn check_case_path(mut check: CaseCheck, path: view str) {
     if !check.enabled || check.issue.is_some() { return }
-    if path_has_non_ascii(path) {
-        check.issue = .Some(.NonAsciiPath(path.clone()))
+    let .Some(lower) = lower_ascii_only(path) else {
+        check.issue = .Some(.NonAsciiPath(path.to_owned()))
         return
     }
     for i in 1..=path.len() {
         if i < path.len() && path.byte(i) != 47 { continue }
-        let prefix = path[0..i].clone()
-        let key = std.text.ascii_lower_str(prefix)
-        if check.seen.lookup(key) is .Some(previous) {
+        let prefix: view str = path[..i]
+        let key = lower[..i]
+        if check.seen.get_view(key) is .Some(previous) {
             if previous != prefix {
-                check.issue = .Some(.CaseAmbiguity(prefix))
+                check.issue = .Some(.CaseAmbiguity(prefix.to_owned()))
                 return
             }
         } else {
-            check.seen.insert(move key, move prefix)
+            check.seen.insert(key.clone(), prefix.to_owned())
         }
     }
 }
@@ -83,15 +86,16 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> CaseCheck
     let ignore_case = setting_enabled(repo, .IgnoreCase)?
     let index = probe_text(repo, ["ls-files", "-v", "--stage", "-z"], .IndexFailed)?
     let check = CaseCheck { enabled: ignore_case, seen: Map.new(), issue: .None }
-    for record in index.split("\0") {
+    for record in std.text.split_views(index, "\0") {
         if record.is_empty() { continue }
         if !record.starts_with("H ") { fail .Blocked(.UnsupportedIndex) }
         let tab = record.find("\t") catch { NotFound { .. } => fail .Blocked(.UnsupportedIndex) }
+        let path: view str = record[tab + 1..]
         if record.starts_with("H 160000 ") {
-            fail .Blocked(.Submodule(record[tab + 1..record.len()].clone()))
+            fail .Blocked(.Submodule(path.to_owned()))
         }
         if ignore_case {
-            check_case_path(mut check, record[tab + 1..record.len()].clone())
+            check_case_path(mut check, path)
         }
     }
     check
@@ -102,33 +106,33 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> CaseCheck
 priv fn update_collisions_checked(tree: str, others: str, mut check: CaseCheck) -> muster.OverwriteSafety {
     let leaves: Set<str> = Set.new()
     let directories: Set<str> = Set.new()
-    for record in tree.split("\0") {
+    for record in std.text.split_views(tree, "\0") {
         if record.is_empty() { continue }
         let tab = record.find("\t") catch { NotFound { .. } => return .Indeterminate(.MalformedTree) }
-        let name = record[tab + 1..record.len()].clone()
+        let name: view str = record[tab + 1..]
         check_case_path(mut check, name)
         if record.starts_with("040000 tree ") {
-            let _ = directories.insert(move name)
+            let _ = directories.insert_str_view(name)
         } else if record.starts_with("100644 blob ") || record.starts_with("100755 blob ") || record.starts_with("120000 blob ") {
-            let _ = leaves.insert(move name)
+            let _ = leaves.insert_str_view(name)
         } else {
-            if record.starts_with("160000 commit ") { return .Indeterminate(.Submodule(name)) }
-            return .Indeterminate(.UnsupportedTree(name))
+            if record.starts_with("160000 commit ") { return .Indeterminate(.Submodule(name.to_owned())) }
+            return .Indeterminate(.UnsupportedTree(name.to_owned()))
         }
     }
     let collisions: Vec<str> = []
-    for file in others.split("\0") {
+    for file in std.text.split_views(others, "\0") {
         if file.is_empty() { continue }
-        let name = if file.ends_with("/") { file[0..file.len() - 1].clone() } else { file.clone() }
+        let name: view str = if file.ends_with("/") { file[..file.len() - 1] } else { file }
         check_case_path(mut check, name)
-        let hit = directories.contains(name) || leaves.contains(name)
+        let hit = directories.contains_str(name) || leaves.contains_str(name)
         for i in 0..name.len() {
-            if name.byte(i) == 47 && leaves.contains(name[0..i]) {
+            if name.byte(i) == 47 && leaves.contains_str(name[..i]) {
                 hit = true
                 break
             }
         }
-        if hit { collisions.push(move name) }
+        if hit { collisions.push(name.to_owned()) }
     }
     if !collisions.is_empty() { return .Collision(move collisions) }
     match check.issue {

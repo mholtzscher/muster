@@ -76,9 +76,8 @@ test "first name survives when the omitted suffix does not fit" {
 
 test "spinner follows the braille cycle at 80ms from the clock" {
     let phase = Progress.Discovering { login: "anomalyco", start_ns: 0 }
-    let frames: Vec<str> = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    for i in 0..10 {
-        let frame = frames[i]
+    for i in 0..SPINNER_FRAMES.len() {
+        let frame = SPINNER_FRAMES[i]
         assert render_progress(phase, i * 80_000_000, 80).starts_with("  $frame  discovering")
     }
     assert render_progress(phase, 79_999_999, 80).starts_with("  ⠋  ")

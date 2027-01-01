@@ -1,21 +1,21 @@
 namespace muster
 
-pub fn sync(options: Options) -> Report
+priv fn sync(options: Options) -> Report
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
         std.sys.Clock, Terminal, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
     let progress = progress_enabled()
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
-    let login = match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+    let login = options.target.login()
     let inventory = if show_discovery_progress(progress, login) {
         discover_with_progress(options.target, login, color)?
     } else {
         discover(options.target)?
     }
     let discovered = inventory.repositories.len()
-    let owner = if discovered > 0 { inventory.repositories[0].id.owner().to_owned() } else { login }
-    let filtered = apply_filter(inventory.repositories, options.filter)
+    let owner = if discovered > 0 { inventory.repositories[0].id.owner().to_owned() } else { login.to_owned() }
+    let filtered = apply_filter(move inventory.repositories, options.filter)
     let matched_count = filtered.matched.len()
     let matched = Discovery { repositories: move filtered.matched, protocol: inventory.protocol }
     muster.git.prepare_root(options.directory, matched.repositories)?
@@ -31,12 +31,12 @@ pub fn sync(options: Options) -> Report
     }
     write_stdout(render_header(output, owner, repo_summary, "$count $workers"))?
     let batch = Batch { results: [], resets: [] }
-    first_pass(mut batch, matched, options, output)?
+    first_pass(mut batch, move matched, options, output)?
     apply_resets(mut batch, options, output)?
     Report { results: batch.results, filtered: filtered.excluded, elapsed_ns: std.sys.Clock.now() - start }
 }
 
-pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
+priv fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
     needs { std.sys.Fs, std.sys.Process } {
     match (try run_repo(repo, options, protocol)) {
         .Ok(job) => job,

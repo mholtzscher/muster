@@ -374,17 +374,17 @@ test "filter precedence runs CLI, env, target table, then top level" {
         let target = parse(argv(["org", "acme"]))?
         assert !target.filter.include_archived && target.filter.include_forks
         assert target.filter.visibility is .Private
-        assert target.filter.include.len() == 1 && pattern_text(target.filter.include[0]) == "org-*"
-        assert target.filter.exclude.len() == 1 && pattern_text(target.filter.exclude[0]) == "org-secret"
+        assert target.filter.include.len() == 1 && target.filter.include[0].text == "org-*"
+        assert target.filter.exclude.len() == 1 && target.filter.exclude[0].text == "org-secret"
         let user = parse(argv(["user", "acme"]))?
         assert user.filter.include_archived && user.filter.include_forks
         assert user.filter.visibility is .Internal
-        assert user.filter.include.len() == 1 && pattern_text(user.filter.include[0]) == "user-*"
-        assert user.filter.exclude.len() == 1 && pattern_text(user.filter.exclude[0]) == "top-secret"
+        assert user.filter.include.len() == 1 && user.filter.include[0].text == "user-*"
+        assert user.filter.exclude.len() == 1 && user.filter.exclude[0].text == "top-secret"
         let top = parse(argv(["org", "other"]))?
         assert top.filter.include_archived && !top.filter.include_forks
         assert top.filter.visibility is .Public
-        assert top.filter.include.len() == 1 && pattern_text(top.filter.include[0]) == "top-*"
+        assert top.filter.include.len() == 1 && top.filter.include[0].text == "top-*"
         std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
         std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
         std.sys.Env.Test.set("MUSTER_VISIBILITY", "internal")
@@ -393,14 +393,14 @@ test "filter precedence runs CLI, env, target table, then top level" {
         let env = parse(argv(["org", "acme"]))?
         assert env.filter.include_archived && !env.filter.include_forks
         assert env.filter.visibility is .Internal
-        assert env.filter.include.len() == 2 && pattern_text(env.filter.include[1]) == "env-b"
-        assert env.filter.exclude.len() == 1 && pattern_text(env.filter.exclude[0]) == "env-secret"
+        assert env.filter.include.len() == 2 && env.filter.include[1].text == "env-b"
+        assert env.filter.exclude.len() == 1 && env.filter.exclude[0].text == "env-secret"
         let cli = parse(argv(["org", "acme", "--no-include-archived", "--include-forks",
             "--visibility", "public", "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert !cli.filter.include_archived && cli.filter.include_forks
         assert cli.filter.visibility is .Public
-        assert cli.filter.include.len() == 1 && pattern_text(cli.filter.include[0]) == "cli-*"
-        assert cli.filter.exclude.len() == 1 && pattern_text(cli.filter.exclude[0]) == "cli-secret"
+        assert cli.filter.include.len() == 1 && cli.filter.include[0].text == "cli-*"
+        assert cli.filter.exclude.len() == 1 && cli.filter.exclude[0].text == "cli-secret"
     }
 }
 
@@ -422,10 +422,10 @@ test "empty env, CLI and target-table filter lists clear lower levels" {
         std.sys.Env.Test.set("MUSTER_EXCLUDE", "env-secret")
         let cli_include = parse(argv(["user", "acme", "--include", ""]))?
         assert cli_include.filter.include.is_empty()
-        assert cli_include.filter.exclude.len() == 1 && pattern_text(cli_include.filter.exclude[0]) == "env-secret"
+        assert cli_include.filter.exclude.len() == 1 && cli_include.filter.exclude[0].text == "env-secret"
         let cli_exclude = parse(argv(["user", "acme", "--exclude", ""]))?
         assert cli_exclude.filter.exclude.is_empty()
-        assert cli_exclude.filter.include.len() == 1 && pattern_text(cli_exclude.filter.include[0]) == "env-*"
+        assert cli_exclude.filter.include.len() == 1 && cli_exclude.filter.include[0].text == "env-*"
     }
 }
 
@@ -440,7 +440,7 @@ test "filter CLI and env winners skip invalid TOML and invalid env values" {
             "--visibility", "public", "--include", "cli-*", "--exclude", "cli-secret"]))?
         assert cli.filter.include_archived && !cli.filter.include_forks
         assert cli.filter.visibility is .Public
-        assert cli.filter.include.len() == 1 && pattern_text(cli.filter.include[0]) == "cli-*"
+        assert cli.filter.include.len() == 1 && cli.filter.include[0].text == "cli-*"
         std.sys.Env.Test.set("MUSTER_INCLUDE_ARCHIVED", "true")
         std.sys.Env.Test.set("MUSTER_INCLUDE_FORKS", "false")
         std.sys.Env.Test.set("MUSTER_VISIBILITY", "internal")
@@ -556,7 +556,7 @@ test "filter target tables ignore ASCII case, isolate org and user, and share st
             "visibility = 'internal'\ninclude = ['top-*']\n[org.ACME]\nvisibility = 'private'\n[user.acme]\nvisibility = 'public'")?
         let org = parse(argv(["org", "acme"]))?
         assert org.filter.visibility is .Private
-        assert org.filter.include.len() == 1 && pattern_text(org.filter.include[0]) == "top-*"
+        assert org.filter.include.len() == 1 && org.filter.include[0].text == "top-*"
         assert parse(argv(["org", "AcMe"]))?.filter.visibility is .Private
         assert parse(argv(["user", "ACME"]))?.filter.visibility is .Public
         assert parse(argv(["org", "other"]))?.filter.visibility is .Internal

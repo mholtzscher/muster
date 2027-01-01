@@ -33,7 +33,7 @@ test "sliding window collects each blocked destination once" {
             let limits: Vec<WorkerCount> = [1, 4, 8]
             for limit in limits {
                 let batch = Batch { results: [], resets: [] }
-                first_pass(mut batch, inventory, blocked_options(directory, limit), plain_output(false))?
+                first_pass(mut batch, inventory.clone(), blocked_options(directory, limit), plain_output(false))?
                 assert batch.resets.is_empty()
                 assert batch.results.len() == inventory.repositories.len()
                 let seen: Set<str> = Set.new()
@@ -58,7 +58,7 @@ test "coordinator stops and joins outstanding workers after output failure" {
                 prepare_blocked_destinations(directory)?
                 let inventory = blocked_inventory()?
                 let batch = Batch { results: [], resets: [] }
-                let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), plain_output(false))
+                let result = try first_pass(mut batch, move inventory, blocked_options(directory, 4), plain_output(false))
                 assert result is .Err(.OutputFailed(_))
                 assert batch.results.is_empty()
             }
@@ -75,7 +75,7 @@ test "progress reflects starts before the first completion" {
             prepare_blocked_destinations(directory)?
             let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
-            first_pass(mut batch, inventory, blocked_options(directory, 1), tty_output(false, 79, 11))?
+            first_pass(mut batch, move inventory, blocked_options(directory, 1), tty_output(false, 79, 11))?
             let output = std.sys.Stdio.Capture.stdout_text()?
             let name_at = output.find("repo-0") ?? output.len()
             assert name_at < output.len()
@@ -139,7 +139,7 @@ test "failed live progress write joins outstanding workers" {
             prepare_blocked_destinations(directory)?
             let inventory = blocked_inventory()?
             let batch = Batch { results: [], resets: [] }
-            let result = try first_pass(mut batch, inventory, blocked_options(directory, 4), tty_output(false, 79, 11))
+            let result = try first_pass(mut batch, move inventory, blocked_options(directory, 4), tty_output(false, 79, 11))
             assert result is .Err(.OutputFailed(_))
             assert batch.results.is_empty()
         }

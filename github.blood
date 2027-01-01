@@ -47,26 +47,6 @@ priv fn github_invalid(cause: DiagnosticCause) -> RunError {
     .DiscoveryFailed(Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .Some(cause) })
 }
 
-priv fn same_visibility(a: Visibility, b: Visibility) -> bool {
-    match a {
-        .Public => match b {
-            .Public => true,
-            .Private => false,
-            .Internal => false,
-        },
-        .Private => match b {
-            .Public => false,
-            .Private => true,
-            .Internal => false,
-        },
-        .Internal => match b {
-            .Public => false,
-            .Private => false,
-            .Internal => true,
-        },
-    }
-}
-
 priv fn github_pages(query: GithubQuery, text: str) -> Vec<Vec<GithubRow>> fails { RunError } {
     if query.route is .UserGraphql {
         let pages: Vec<Vec<GithubRow>> = []
@@ -90,10 +70,10 @@ priv fn parse_row_visibility(route: GithubRoute, raw: str, is_private: Option<bo
         "internal" => .Internal,
         _ => fail github_invalid(.InvalidVisibility),
     }
-    if route is .UserGraphql && visibility is .Internal {
+    if route is .UserGraphql && visibility == .Internal {
         fail github_invalid(.InvalidVisibility)
     }
-    if is_private is .Some(flag) && flag != !(visibility is .Public) {
+    if is_private is .Some(flag) && flag != (visibility != .Public) {
         fail github_invalid(.InconsistentVisibility)
     }
     visibility
@@ -128,7 +108,7 @@ priv fn parse_github_row(query: GithubQuery, row: GithubRow) -> Repository fails
 priv fn same_repository(a: Repository, b: Repository) -> bool {
     a.id.name() == b.id.name() && a.default_branch == b.default_branch &&
         a.archived == b.archived && a.fork == b.fork &&
-        same_visibility(a.visibility, b.visibility)
+        a.visibility == b.visibility
 }
 
 priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails { RunError } {
@@ -156,7 +136,7 @@ priv fn github_inventory(query: GithubQuery, text: str) -> Vec<Repository> fails
 }
 
 priv fn github_protocol(text: str) -> Protocol fails { RunError } {
-    match text.trim() {
+    match std.text.trim_view(text) {
         "ssh" => .Ssh,
         "https" => .Https,
         _ => fail github_invalid(.InvalidGitProtocol),
@@ -170,7 +150,7 @@ priv fn github_account_error(diagnostic: Diagnostic) -> RunError {
     .DiscoveryFailed(diagnostic)
 }
 
-pub fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { RunError } {
+priv fn discover(target: Target) -> Discovery needs { std.sys.Process } fails { RunError } {
     for tool in [Tool.Gh, Tool.Git] {
         let _ = checked_text(tool, ["--version"], ".") catch {
             Diagnostic { tool, failure, cause } => {

@@ -5,7 +5,7 @@ pub struct RepoId {
     priv name: str,
 }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum IdentityError { InvalidOwner, InvalidName }
 
 pub fn RepoId.owner(id: RepoId) -> view str { id.owner }

@@ -223,8 +223,8 @@ test "filter CLI flags parse toggles, visibility and repeated patterns" {
     assert opts.filter.include_archived && !opts.filter.include_forks
     assert opts.filter.visibility is .Private
     assert opts.filter.include.len() == 2
-    assert pattern_text(opts.filter.include[0]) == "docs-*" && pattern_text(opts.filter.include[1]) == "api-*"
-    assert opts.filter.exclude.len() == 1 && pattern_text(opts.filter.exclude[0]) == "docs-secret"
+    assert opts.filter.include[0].text == "docs-*" && opts.filter.include[1].text == "api-*"
+    assert opts.filter.exclude.len() == 1 && opts.filter.exclude[0].text == "docs-secret"
     let defaults = parse_isolated(argv(["user", "a", "--include-forks", "--no-include-archived",
         "--visibility", "all"]))?
     assert defaults.filter.include_forks && !defaults.filter.include_archived

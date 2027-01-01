@@ -127,6 +127,8 @@ test "escape controls and bound collision lines after escaping" {
     assert !line.contains("\x1b")
     assert !line.contains("\u{202e}")
     assert line.len() < 256
+    let empty_collision = sample_result(.Blocked(.FileCollision([])))?
+    assert (render_plain_result(empty_collision, false, false) ?? "") == "  blocked   docs  would overwrite untracked files"
 }
 
 test "branch punctuation survives mismatch and reset rendering" {
