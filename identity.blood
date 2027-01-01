@@ -5,8 +5,8 @@ pub struct RepoId {
     priv name: str,
 }
 
-@derive(Copy)
-pub enum IdentityError { InvalidOwner, InvalidName }
+@derive(Copy, std.Eq)
+pub enum Error { InvalidOwner, InvalidName }
 
 pub fn RepoId.owner(id: RepoId) -> view str { id.owner }
 pub fn RepoId.name(id: RepoId) -> view str { id.name }
@@ -24,7 +24,7 @@ pub fn valid_owner(login: str) -> bool {
     true
 }
 
-pub fn RepoId.new(move owner: str, move name: str) -> RepoId fails { IdentityError } {
+pub fn RepoId.new(move owner: str, move name: str) -> RepoId fails { Error } {
     if !valid_owner(owner) { fail .InvalidOwner }
     if name.is_empty() || name.len() > 100 || name == "." || name == ".." ||
         name.eq_ignore_ascii_case(".git") {

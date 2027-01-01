@@ -96,8 +96,14 @@ priv fn parse_args(args: [std.bytes.Bytes]) -> Parsed needs { std.sys.Env, std.s
     .Sync(resolve_options(move target, move flags, read_config_file()?)?)
 }
 
-priv fn toggle(positive: bool, negative: bool) -> Option<bool> {
-    if negative { return .Some(false) }
-    if positive { return .Some(true) }
+@derive(Copy)
+priv struct Toggle {
+    positive: bool,
+    negative: bool,
+}
+
+priv fn resolve_toggle(pair: Toggle) -> Option<bool> {
+    if pair.negative { return .Some(false) }
+    if pair.positive { return .Some(true) }
     .None
 }

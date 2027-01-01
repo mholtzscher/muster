@@ -7,6 +7,7 @@ pub struct LocalClone {
     priv metadata_id: Option<std.sys.FileId> = .None,
 }
 
+@derive(std.Eq)
 pub struct CommitId {
     priv value: str,
 }

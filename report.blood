@@ -17,37 +17,32 @@ priv fn visible_branch(text: str) -> str {
 // text survives; whitespace controls get short escapes and every other
 // control or bidi character becomes \u{xxxx}. A max_bytes of 0 is unbounded.
 priv fn escape_display(text: str, max_bytes: u64) -> str {
-    let out = ""
+    let b = std.text.Builder.new()
     let i: u64 = 0
     while i < text.len() {
         let decoded = std.text.decode_char(text, i)
         let c = decoded.c
         let end = i + decoded.len
-        if max_bytes > 0 && out.len() >= max_bytes {
-            out.push("...")
+        if max_bytes > 0 && b.len() >= max_bytes {
+            b.push_str("...")
             break
         }
-        if c == '\n' { out.push("\\n") }
-        else if c == '\r' { out.push("\\r") }
-        else if c == '\t' { out.push("\\t") }
-        else if c == '\\' { out.push("\\\\") }
+        if c == '\n' { b.push_str("\\n") }
+        else if c == '\r' { b.push_str("\\r") }
+        else if c == '\t' { b.push_str("\\t") }
+        else if c == '\\' { b.push_str("\\\\") }
         else if c < 32 || (c >= 127 && c <= 159) || c == 0x061c ||
             (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
             (c >= 0x2060 && c <= 0x206f) || c == 0xfeff {
-            out.push("\\u{")
-            let hex = "0123456789abcdef"
-            for index in 0..4 {
-                let shift = 12 - index * 4
-                let digit = (c.to_u64() >> shift) & 15
-                out.push(hex[digit..digit + 1])
-            }
-            out.push("}")
+            b.push_str("\\u{")
+            b.push_hex(c.to_u64(), 4, .Lower)
+            b.push_str("}")
         } else {
-            out.push(text[i..end])
+            b.push_str(text[i..end])
         }
         i = end
     }
-    out
+    std.text.Builder.finish(move b)
 }
 
 priv fn escaped_field(text: str) -> str {
@@ -121,7 +116,7 @@ priv fn diagnostic(d: Diagnostic) -> str {
     "$tool: $cause (${failure_reason(d.failure, "timed out")})"
 }
 
-pub fn render_run_error(err: RunError) -> str {
+priv fn render_run_error(err: RunError) -> str {
     let cause = match err {
         .InvalidOptions(msg) => "invalid options: ${visible(msg)}",
         .MissingTool(tool) => "missing ${tool_name(tool)}; install ${tool_name(tool)} and check PATH",
@@ -207,7 +202,10 @@ priv fn blocked_text(reason: BlockReason) -> str {
         .UnexpectedUpstream(name) => "unexpected upstream ${visible_branch(name)}",
         .Ahead(n) => commit_text(n, "local"),
         .Diverged { ahead, behind } => "${commit_text(ahead, "local")}, ${commit_text(behind, "remote")}",
-        .FileCollision(paths) => "would overwrite ${visible(paths[0])}",
+        .FileCollision(paths) => match paths.get_view(0) {
+            .Some(first) => "would overwrite ${visible(first)}",
+            .None => "would overwrite untracked files",
+        },
         .IndeterminateSafety(why) => safety_text(why),
         .StalePlan => "stale plan; rerun to recheck",
     }
@@ -269,7 +267,7 @@ priv fn result_line(name: str, label: str, code: str, output: Output, detail: st
     if !output.interactive {
         line.push("  ")
     } else if name.len() + 2 <= output.repo_width && 12 + output.repo_width + std.text.str_width(detail) <= output.usable_columns {
-        for _ in 0..(output.repo_width - name.len()) { line.push(" ") }
+        line.push(std.text.repeat(" ", output.repo_width - name.len()))
     } else {
         line.push("\n            ")
     }
@@ -287,7 +285,7 @@ priv fn hook_failure_text(kind: str, err: HookFailure) -> str {
 priv fn with_hook_tail(line: str, err: HookFailure, verbose: bool) -> str {
     let out = line.clone()
     if verbose && !err.stderr_tail.is_empty() {
-        for tail_line in err.stderr_tail.split("\n") {
+        for tail_line in std.text.split_views(err.stderr_tail, "\n") {
             out.push("\n    ")
             out.push(tail_line)
         }
@@ -327,7 +325,7 @@ priv fn render_result(result: RepoResult, verbose: bool, output: Output) -> Opti
     .Some(line)
 }
 
-pub fn render_reset(repo: muster.identity.RepoId, plan: ResetPlan) -> str {
+priv fn render_reset(repo: muster.identity.RepoId, plan: ResetPlan) -> str {
     let old = plan.update.current_commit.value()
     let target = plan.update.target_commit.value()
     reset_line(repo, plan.update.branch, old, target, plan.commits_to_discard)
@@ -364,7 +362,7 @@ priv fn count_if_present(mut parts: Vec<str>, n: u64, label: str) -> () {
     if n > 0 { parts.push("$n $label") }
 }
 
-pub fn render_summary(report: Report) -> str {
+priv fn render_summary(report: Report) -> str {
     summary_at_width(report, std.u64.MAX)
 }
 
@@ -378,7 +376,7 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
     let failed: u64 = 0
     let hook_failed: u64 = 0
     for result in report.results {
-        if result.outcome.hook_failed() { hook_failed += 1 }
+        if outcome_hook_failed(result.outcome) { hook_failed += 1 }
         match result.outcome {
             .Cloned(_) => { cloned += 1 },
             .FastForwarded { .. } => { updated += 1 },
@@ -415,9 +413,9 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
     "$summary\n  Completed in ${tenths / 10}.${tenths % 10}s"
 }
 
-pub fn exit_status(report: Report) -> u8 {
+priv fn exit_status(report: Report) -> u8 {
     for result in report.results {
-        if result.outcome.is_error() { return 1 }
+        if outcome_is_error(result.outcome) { return 1 }
     }
     0
 }

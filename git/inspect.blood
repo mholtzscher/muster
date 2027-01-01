@@ -7,12 +7,11 @@ priv fn invalid_git(cause: muster.DiagnosticCause) -> muster.Diagnostic {
 priv fn matches_origin(id: muster.identity.RepoId, url: str) -> bool {
     for prefix in ["https://github.com/", "ssh://git@github.com/", "git@github.com:"] {
         if url.len() <= prefix.len() || !url.is_char_boundary(prefix.len()) { continue }
-        if !url[0..prefix.len()].eq_ignore_ascii_case(prefix) { continue }
-        let parts = url[prefix.len()..url.len()].clone().split("/")
-        if parts.len() != 2 { return false }
-        let name = parts[1].clone()
-        if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
-        let .Ok(origin) = try muster.identity.RepoId.new(parts[0].clone(), move name) else { return false }
+        if !url[..prefix.len()].eq_ignore_ascii_case(prefix) { continue }
+        let .Ok(pair) = try std.text.split_once(url[prefix.len()..], "/") else { return false }
+        if pair.after.contains("/") { return false }
+        let name = std.text.strip_suffix(pair.after, ".git") ?? move pair.after
+        let .Ok(origin) = try muster.identity.RepoId.new(move pair.before, move name) else { return false }
         return muster.identity.same(id, origin)
     }
     false
@@ -20,11 +19,11 @@ priv fn matches_origin(id: muster.identity.RepoId, url: str) -> bool {
 
 priv fn entry_stat(path: str) -> Option<std.sys.Stat>
     needs { std.sys.Fs } fails { muster.RepoError } {
-    match (try std.sys.Fs.lstat(path)) {
-        .Ok(info) => .Some(info),
-        .Err(e) if e.kind is .NotFound => .None,
-        .Err(_) => fail .FilesystemFailed("cannot inspect path"),
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { .. } => fail .FilesystemFailed("cannot inspect path"),
     }
+    .Some(info)
 }
 
 priv fn entry_kind(path: str) -> Option<std.sys.FileKind>
@@ -94,11 +93,11 @@ priv fn linked_worktree_conflict(path: str) -> Option<muster.ConflictReason>
     needs { std.sys.Fs, std.sys.Process } {
     let dir = "$path/.git/worktrees"
     let invalid: Option<muster.ConflictReason> = .Some(.InvalidWorktreeMetadata)
-    match (try entry_kind(dir)) {
-        .Ok(.None) => return .None,
-        .Ok(.Some(.Dir)) => {},
-        _ => return invalid,
+    let info = std.sys.Fs.lstat(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { .. } => return invalid,
     }
+    if !(info.kind is .Dir) { return invalid }
     let .Ok(contents) = try std.sys.Fs.list_lossless(dir) else { return invalid }
     if !contents.invalid.is_empty() { return invalid }
     if contents.entries.is_empty() { return .None }
@@ -107,17 +106,17 @@ priv fn linked_worktree_conflict(path: str) -> Option<muster.ConflictReason>
     }
 
     let raw = muster.checked_text(.Git, ["worktree", "list", "--porcelain", "-z"], path) ?? ""
-    if !raw.ends_with("\0\0") { return invalid }
-    let records = raw[0..raw.len() - 2].clone().split("\0\0")
+    let .Ok(trimmed) = try std.text.strip_suffix(raw, "\0\0") else { return invalid }
+    let records = trimmed.split("\0\0")
     if records.len() != contents.entries.len() + 1 { return invalid }
     let branch_prefix = "branch refs/heads/"
-    let primary: Option<str> = .None
+    let primary: Option<view str> = .None
     for i in 0..records.len() {
-        let fields = records[i].split("\0")
+        let fields = std.text.split_views(records[i], "\0")
         if fields.len() < 3 || !fields[0].starts_with("worktree ") || !fields[1].starts_with("HEAD ") { return invalid }
         if fields.len() > 3 && fields[3].starts_with("prunable") { return invalid }
         if i != 0 {
-            let file = "${fields[0][9..fields[0].len()]}/.git"
+            let file = "${fields[0][9..]}/.git"
             if !((entry_kind(file) ?? .None) is .Some(.File)) { return invalid }
             let pointer = std.sys.Fs.read_text(file) ?? ""
             if !pointer.starts_with("gitdir: ") { return invalid }
@@ -125,14 +124,18 @@ priv fn linked_worktree_conflict(path: str) -> Option<muster.ConflictReason>
         let head = fields[2]
         if head == "detached" {
             // Git reports a broken HEAD as a detached all-zero object ID.
-            if fields[1].replace("0", "") == "HEAD " { return invalid }
+            let all_zeros = for j in 5..fields[1].len() {
+                if fields[1].byte(j) != 48 { break false }
+            } else { true }
+            if all_zeros { return invalid }
             continue
         }
         if !head.starts_with(branch_prefix) || head.len() <= branch_prefix.len() { return invalid }
         if i == 0 {
-            primary = .Some(head.clone())
+            primary = .Some(head)
         } else if primary is .Some(branch) && branch == head {
-            return .Some(.BranchCheckedOutElsewhere(head[branch_prefix.len()..head.len()].clone()))
+            let branch_name: view str = head[branch_prefix.len()..]
+            return .Some(.BranchCheckedOutElsewhere(branch_name.to_owned()))
         }
     }
     .None
@@ -166,36 +169,39 @@ pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
             return .Conflict(.UnsafePath)
         }
     }
-    match (try identify_root(id, path, root_id, metadata_id)) {
-        .Ok(state) => state,
-        .Err(e) => fail .InspectFailed(e),
+    identify_root(id, path, root_id, metadata_id) catch {
+        e => fail .InspectFailed(e),
     }
 }
 
-priv fn branch_tracking(path: str, name: str) -> muster.Tracking
+priv fn branch_tracking(path: str, name: str) -> Option<muster.Tracking>
     needs { std.sys.Process } fails { muster.Diagnostic } {
     let .Some(remote) = config_values(path, "branch.$name.remote")? else { return .None }
     let .Some(merge) = config_values(path, "branch.$name.merge")? else { return .None }
     if remote != "origin\n" || merge != "refs/heads/$name\n" {
-        if merge.starts_with("refs/heads/") {
-            return .Other("${remote.trim()}/${merge[11..merge.len()].clone().trim()}")
+        let remote_name = std.text.trim_view(remote)
+        let merge_name = if merge.starts_with("refs/heads/") {
+            std.text.trim_view(merge[11..])
+        } else {
+            std.text.trim_view(merge)
         }
-        return .Other("${remote.trim()}/${merge.trim()}")
+        return .Some(.Other("$remote_name/$merge_name"))
     }
     let upstream = muster.checked_text(.Git, ["for-each-ref", "--format=%(upstream)",
         "refs/heads/$name"], path)?
-    if upstream != "refs/remotes/origin/$name\n" { return .Other(upstream.trim()) }
-    .Expected
+    if upstream != "refs/remotes/origin/$name\n" { return .Some(.Other(upstream.trim())) }
+    .Some(.Expected)
 }
 
 priv fn observe_checkout(path: str) -> muster.Checkout
     needs { std.sys.Process } fails { muster.Diagnostic } {
     let head: muster.Head = .Detached
     if probe_git(path, ["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])? is .Some(raw) {
-        if !raw.starts_with("refs/heads/") || !raw.ends_with("\n") || raw.len() <= 12 {
-            fail invalid_git(.InvalidSymbolicHead)
+        if !raw.ends_with("\n") { fail invalid_git(.InvalidSymbolicHead) }
+        let name = std.text.strip_prefix(raw[..raw.len() - 1], "refs/heads/") catch {
+            NotFound { .. } => fail invalid_git(.InvalidSymbolicHead)
         }
-        let name = raw[11..raw.len() - 1].clone()
+        if name.is_empty() { fail invalid_git(.InvalidSymbolicHead) }
         let found = probe_git(path, ["show-ref", "--verify", "--quiet", "refs/heads/$name"])?
         if found.is_none() {
             head = .Unborn
@@ -211,8 +217,7 @@ priv fn observe_checkout(path: str) -> muster.Checkout
 
 pub fn checkout(repo: LocalClone) -> muster.Checkout
     needs { std.sys.Process } fails { muster.RepoError } {
-    match (try observe_checkout(repo.path)) {
-        .Ok(state) => state,
-        .Err(e) => fail .InspectFailed(e),
+    observe_checkout(repo.path) catch {
+        e => fail .InspectFailed(e),
     }
 }

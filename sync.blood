@@ -1,21 +1,21 @@
 namespace muster
 
-pub fn sync(options: Options) -> Report
+priv fn sync(options: Options) -> Report
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-        std.sys.Clock, Terminal, std.tasks.Tasks }
+        std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
     let progress = progress_enabled()
     let color = progress && std.sys.Env.var("NO_COLOR").is_none()
-    let login = match options.target { .User(name) => name.clone(), .Org(name) => name.clone() }
+    let login = target_login(options.target)
     let inventory = if show_discovery_progress(progress, login) {
         discover_with_progress(options.target, login, color)?
     } else {
         discover(options.target)?
     }
     let discovered = inventory.repositories.len()
-    let owner = if discovered > 0 { inventory.repositories[0].id.owner().to_owned() } else { login }
-    let filtered = apply_filter(inventory.repositories, options.filter)
+    let owner = if discovered > 0 { inventory.repositories[0].id.owner().to_owned() } else { login.to_owned() }
+    let filtered = apply_filter(move inventory.repositories, options.filter)
     let matched_count = filtered.matched.len()
     let matched = Discovery { repositories: move filtered.matched, protocol: inventory.protocol }
     muster.git.prepare_root(options.directory, matched.repositories)?
@@ -31,21 +31,20 @@ pub fn sync(options: Options) -> Report
     }
     write_stdout(render_header(output, owner, repo_summary, "$count $workers"))?
     let batch = Batch { results: [], resets: [] }
-    first_pass(mut batch, matched, options, output)?
+    first_pass(mut batch, move matched, options, output)?
     apply_resets(mut batch, options, output)?
     Report { results: batch.results, filtered: filtered.excluded, elapsed_ns: std.sys.Clock.now() - start }
 }
 
-pub fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
-    needs { std.sys.Fs, std.sys.Process } {
-    match (try run_repo(repo, options, protocol)) {
-        .Ok(job) => job,
-        .Err(err) => complete(repo, .Failed(err)),
+priv fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    run_repo(repo, options, protocol) catch {
+        err => complete(repo, .Failed(err)),
     }
 }
 
 priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
-    needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { RepoError } {
     let path = muster.git.repo_path(options.directory, repo.id)
     let state = muster.git.inspect(repo.id, path)?
     let local = match decide_inspection(options.mode, move state) {
@@ -121,7 +120,7 @@ priv fn complete(repo: Repository, move outcome: Outcome) -> JobResult {
 }
 
 priv fn discover_with_progress(target: Target, login: str, color: bool) -> Discovery
-    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let phase = Progress.Discovering { login: login.clone(), start_ns: std.sys.Clock.now() }
     let display = start_progress(phase, color)?
     let channel = std.sync.Channel.new<Result<Discovery, RunError>>(1)

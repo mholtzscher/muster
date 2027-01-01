@@ -1,6 +1,6 @@
 namespace muster.git
 
-priv fn clone_fixture() -> muster.Repository fails { muster.identity.IdentityError } {
+priv fn clone_fixture() -> muster.Repository fails { muster.identity.Error } {
     muster.Repository {
         id: muster.identity.RepoId.new("Owner", "project")?,
         default_branch: .None,

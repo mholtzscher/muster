@@ -1,69 +1,82 @@
 namespace muster
 
-@derive(Copy)
-pub enum VisibilityFilter { All, Public, Private, Internal }
+@derive(Copy, std.Eq)
+priv enum VisibilityFilter { All, Public, Private, Internal }
 
-@derive(Copy)
-pub enum PatternError { Empty, Invalid }
+@derive(Copy, std.Eq)
+priv enum PatternError { Empty, Invalid }
 
-pub struct GlobPattern {
+priv struct GlobPattern {
     priv text: str,
+    priv chars: Vec<u32>,
 }
-
-pub fn GlobPattern.new(raw: view str) -> GlobPattern fails { PatternError } {
-    if raw.is_empty() { fail .Empty }
-    if raw.contains("\0") || raw.contains("\n") || raw.contains("\r") {
-        fail .Invalid
-    }
-    GlobPattern { text: raw.to_owned() }
-}
-
-priv fn pattern_text(pattern: view GlobPattern) -> view str { pattern.text }
 
 priv fn lower_ascii(c: u32) -> u32 {
     if c >= 'A' && c <= 'Z' { c + 32 } else { c }
 }
 
-priv fn chars_of(text: str) -> Vec<u32> {
+priv fn compile_glob(raw: view str) -> GlobPattern fails { PatternError } {
+    if raw.is_empty() { fail .Empty }
+    if raw.contains("\0") || raw.contains("\n") || raw.contains("\r") {
+        fail .Invalid
+    }
     let chars: Vec<u32> = []
-    for c: u32 in text.chars() { chars.push(c) }
-    chars
+    for c: u32 in raw.chars() { chars.push(lower_ascii(c)) }
+    GlobPattern { text: raw.to_owned(), chars }
 }
 
-pub fn GlobPattern.matches(pattern: view GlobPattern, name: view str) -> bool {
-    let pattern_chars = chars_of(pattern.text)
-    let name_chars = chars_of(name)
-    let pattern_len = pattern_chars.len()
-    let name_len = name_chars.len()
+priv fn next_name_char(name: view str, at: u64) -> (u32, u64) {
+    let b = name.byte(at)
+    if b < 128 {
+        return (std.text.ascii_lower(b).to_u32(), 1)
+    }
+    let decoded = std.text.decode_char(name, at)
+    let c: u32 = decoded.c
+    (c, decoded.len)
+}
+
+priv fn name_char_len(name: view str, at: u64) -> u64 {
+    if name.byte(at) < 128 { return 1 }
+    std.text.decode_char(name, at).len
+}
+
+priv fn glob_matches(pattern: view GlobPattern, name: view str) -> bool {
+    let pattern_len = pattern.chars.len()
+    let name_len = name.len()
     let pattern_index: u64 = 0
     let name_index: u64 = 0
     let last_star_pattern: u64 = 0
     let last_star_name: u64 = 0
     let has_star = false
     while name_index < name_len {
-        if pattern_index < pattern_len && pattern_chars[pattern_index] == '*' {
+        if pattern_index < pattern_len && pattern.chars[pattern_index] == '*' {
             last_star_pattern = pattern_index
             last_star_name = name_index
             has_star = true
             pattern_index += 1
-        } else if pattern_index < pattern_len &&
-            (pattern_chars[pattern_index] == '?' ||
-                lower_ascii(pattern_chars[pattern_index]) == lower_ascii(name_chars[name_index])) {
-            pattern_index += 1
-            name_index += 1
-        } else if has_star {
+            continue
+        }
+        if pattern_index < pattern_len {
+            let (c, step) = next_name_char(name, name_index)
+            if pattern.chars[pattern_index] == '?' || pattern.chars[pattern_index] == c {
+                pattern_index += 1
+                name_index += step
+                continue
+            }
+        }
+        if has_star {
             pattern_index = last_star_pattern + 1
-            last_star_name += 1
+            last_star_name += name_char_len(name, last_star_name)
             name_index = last_star_name
         } else {
             return false
         }
     }
-    while pattern_index < pattern_len && pattern_chars[pattern_index] == '*' { pattern_index += 1 }
+    while pattern_index < pattern_len && pattern.chars[pattern_index] == '*' { pattern_index += 1 }
     pattern_index == pattern_len
 }
 
-pub fn VisibilityFilter.parse(raw: view str) -> Option<VisibilityFilter> {
+priv fn parse_visibility_filter(raw: view str) -> Option<VisibilityFilter> {
     if raw.eq_ignore_ascii_case("all") { return .Some(.All) }
     if raw.eq_ignore_ascii_case("public") { return .Some(.Public) }
     if raw.eq_ignore_ascii_case("private") { return .Some(.Private) }
@@ -71,50 +84,50 @@ pub fn VisibilityFilter.parse(raw: view str) -> Option<VisibilityFilter> {
     .None
 }
 
-pub fn VisibilityFilter.allows(filter: VisibilityFilter, visibility: Visibility) -> bool {
+priv fn visibility_allows(filter: VisibilityFilter, visibility: Visibility) -> bool {
     match filter {
         .All => true,
-        .Public => visibility is .Public,
-        .Private => visibility is .Private,
-        .Internal => visibility is .Internal,
+        .Public => visibility == .Public,
+        .Private => visibility == .Private,
+        .Internal => visibility == .Internal,
     }
 }
 
-pub struct RepoFilter {
-    pub include: Vec<GlobPattern>,
-    pub exclude: Vec<GlobPattern>,
-    pub include_archived: bool,
-    pub include_forks: bool,
-    pub visibility: VisibilityFilter,
+priv struct RepoFilter {
+    priv include: Vec<GlobPattern>,
+    priv exclude: Vec<GlobPattern>,
+    priv include_archived: bool,
+    priv include_forks: bool,
+    priv visibility: VisibilityFilter,
 }
 
-pub fn RepoFilter.matches(filter: view RepoFilter, repo: view Repository) -> bool {
+priv fn filter_matches(filter: view RepoFilter, repo: view Repository) -> bool {
     if repo.archived && !filter.include_archived { return false }
     if repo.fork && !filter.include_forks { return false }
-    if !filter.visibility.allows(repo.visibility) { return false }
+    if !visibility_allows(filter.visibility, repo.visibility) { return false }
     let name = repo.id.name()
     if !filter.include.is_empty() {
-        let included = for i in 0..filter.include.len() {
-            if filter.include[i].matches(name) { break true }
+        let included = for pattern in filter.include {
+            if glob_matches(pattern, name) { break true }
         } else { false }
         if !included { return false }
     }
-    for i in 0..filter.exclude.len() {
-        if filter.exclude[i].matches(name) { return false }
+    for pattern in filter.exclude {
+        if glob_matches(pattern, name) { return false }
     }
     true
 }
 
-pub struct FilteredRepositories {
-    pub matched: Vec<Repository>,
-    pub excluded: u64,
+priv struct FilteredRepositories {
+    priv matched: Vec<Repository>,
+    priv excluded: u64,
 }
 
-pub fn apply_filter(repos: Vec<Repository>, filter: view RepoFilter) -> FilteredRepositories {
+priv fn apply_filter(move repos: Vec<Repository>, filter: view RepoFilter) -> FilteredRepositories {
     let total = repos.len()
     let matched: Vec<Repository> = []
-    for i in 0..total {
-        if filter.matches(repos[i]) { matched.push(repos[i].clone()) }
+    for repo in move repos {
+        if filter_matches(filter, repo) { matched.push(move repo) }
     }
     FilteredRepositories { excluded: total - matched.len(), matched }
 }

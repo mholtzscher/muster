@@ -1,13 +1,13 @@
 namespace muster
 
-pub const HOOK_TIMEOUT_NS: u64 = 60_000_000_000
-pub const HOOK_LAST_LINE_BYTES: u64 = 144
-pub const HOOK_TAIL_LINES: u64 = 20
-pub const HOOK_TAIL_BYTES: u64 = 4096
+priv const HOOK_TIMEOUT_NS: u64 = 60_000_000_000
+priv const HOOK_LAST_LINE_BYTES: u64 = 144
+priv const HOOK_TAIL_LINES: u64 = 20
+priv const HOOK_TAIL_BYTES: u64 = 4096
 
 priv const HOOK_CAPTURE_BYTES: u64 = 1_048_576
 
-pub enum HookEvent {
+priv enum HookEvent {
     Cloned { repo: muster.identity.RepoId, path: str, branch: Option<str> },
     Updated {
         repo: muster.identity.RepoId,
@@ -25,7 +25,7 @@ pub enum HookEvent {
     },
 }
 
-pub fn HookEvent.path(event: HookEvent) -> view str {
+priv fn HookEvent.path(event: HookEvent) -> view str {
     match event {
         .Cloned { path, .. } => path,
         .Updated { path, .. } => path,
@@ -33,22 +33,16 @@ pub fn HookEvent.path(event: HookEvent) -> view str {
     }
 }
 
-pub fn HookEvent.command_for(event: HookEvent, hooks: Hooks) -> Option<str> {
+priv fn HookEvent.command_for(event: HookEvent, hooks: Hooks) -> Option<str> {
     match event {
-        .Cloned { .. } => match hooks.post_clone {
-            .Some(cmd) => .Some(cmd.clone()),
-            .None => .None,
-        },
-        .Updated { .. } | .Reset { .. } => match hooks.post_update {
-            .Some(cmd) => .Some(cmd.clone()),
-            .None => .None,
-        },
+        .Cloned { .. } => hooks.post_clone.clone(),
+        .Updated { .. } | .Reset { .. } => hooks.post_update.clone(),
     }
 }
 
 // Absolute form of `path` for MUSTER_PATH and the hook working directory.
 // Falls back to the path as given when it cannot be resolved.
-pub fn absolute_path(path: str) -> str needs { std.sys.Fs } {
+priv fn absolute_path(path: str) -> str needs { std.sys.Fs } {
     let fallback = path.clone()
     let resolved = std.path.resolve(path) catch {
         std.sys.IoError { .. } => fallback,
@@ -56,7 +50,7 @@ pub fn absolute_path(path: str) -> str needs { std.sys.Fs } {
     resolved
 }
 
-priv fn hook_args(command: str, event: HookEvent) -> Vec<str> {
+priv fn hook_args(move command: str, event: HookEvent) -> Vec<str> {
     let args: Vec<str> = []
     for key in git_env_omit() {
         args.push("-u")
@@ -101,37 +95,29 @@ priv fn hook_args(command: str, event: HookEvent) -> Vec<str> {
     args.push("/bin/sh")
     args.push("-c")
     args.push("--")
-    args.push(command.clone())
+    args.push(move command)
     args
 }
 
-// Drop CSI and OSC escape sequences byte-wise, before UTF-8 decoding.
-priv fn strip_ansi(bytes: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < bytes.len() {
-        if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 91 {
-            i += 2
-            while i < bytes.len() && bytes[i] >= 0x20 && bytes[i] <= 0x3f { i += 1 }
-            if i < bytes.len() && bytes[i] >= 0x40 && bytes[i] <= 0x7e { i += 1 }
-        } else if bytes[i] == 27 && i + 1 < bytes.len() && bytes[i + 1] == 93 {
-            i += 2
-            while i < bytes.len() {
-                if bytes[i] == 7 {
-                    i += 1
-                    break
-                }
-                if bytes[i] == 10 || bytes[i] == 13 { break }
-                if bytes[i] == 27 {
-                    if i + 1 < bytes.len() && bytes[i + 1] == 92 { i += 2 }
-                    break
-                }
-                i += 1
+// Strip ANSI escape sequences per line boundary so an unterminated CSI or OSC
+// sequence never swallows later diagnostic lines.
+priv fn strip_ansi(bytes: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 10 || b == 13 {
+            if i > start {
+                let pending: ansi.Pending = .None
+                ansi.strip_into(bytes[start..i], mut pending, .All, mut out)
             }
-        } else {
-            out.push(bytes[i])
-            i += 1
+            out.push_byte(b)
+            start = i + 1
         }
+    }
+    if start < bytes.len() {
+        let pending: ansi.Pending = .None
+        ansi.strip_into(bytes[start..bytes.len()], mut pending, .All, mut out)
     }
     out
 }
@@ -193,7 +179,7 @@ priv fn sanitize_hook_stderr(bytes: [u8]) -> (str, str) {
     (last_line, bound_tail(tail, HOOK_TAIL_BYTES))
 }
 
-pub fn run_hook(hooks: Hooks, event: HookEvent) -> HookStatus needs { std.sys.Process } {
+priv fn run_hook(hooks: Hooks, event: HookEvent) -> HookStatus needs { std.sys.Process } {
     run_hook_with_timeout(hooks, event, HOOK_TIMEOUT_NS)
 }
 
@@ -202,7 +188,7 @@ priv fn run_hook_with_timeout(hooks: Hooks, event: HookEvent, timeout_ns: u64) -
     let .Some(command) = event.command_for(hooks) else { return .NotRun }
     let path = event.path().to_owned()
     let cmd = std.sys.command("/usr/bin/env")
-    cmd.args = hook_args(command, event)
+    cmd.args = hook_args(move command, event)
     cmd.cwd = path
     cmd.stdout = .Null
     cmd.timeout_ns = timeout_ns

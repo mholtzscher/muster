@@ -26,13 +26,10 @@ priv struct ActiveRepo {
     name: str,
 }
 
-priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, output: Output)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
+priv fn first_pass(mut batch: Batch, move inventory: Discovery, options: Options, output: Output)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let protocol = inventory.protocol
-    let items: Vec<Work> = []
-    for repo in inventory.repositories {
-        items.push(.Repo { repo: repo.clone(), protocol })
-    }
+    let items = [Work.Repo { repo, protocol } for repo in move inventory.repositories]
     coordinate(mut batch, items, options, output)?
 }
 
@@ -40,7 +37,7 @@ priv fn first_pass(mut batch: Batch, inventory: Discovery, options: Options, out
 // the coordinator owns progress rendering and all result output. On an
 // output failure it schedules nothing new, then joins every started worker.
 priv fn coordinate(mut batch: Batch, items: Vec<Work>, options: Options, output: Output)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let total = items.len()
     if total == 0 { return }
     let max_workers: u64 = options.workers
@@ -112,7 +109,7 @@ priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, output:
     let current = output
     if current.interactive { current.usable_columns = effective_columns() }
     if render_result(result, verbose, current) is .Some(line) {
-        if result.outcome.is_error() {
+        if outcome_is_error(result.outcome) {
             write_stderr("$line\n")?
         } else {
             write_stdout("$line\n")?
@@ -124,42 +121,47 @@ priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, output:
 
 // One reset, including its revalidation under lock and hook.
 priv fn reset_repo(move pending: Pending, hooks: Hooks) -> RepoResult
-    needs { std.sys.Fs, std.sys.Process } {
-    let outcome = match (try muster.git.reset(pending.repo, pending.plan)) {
-        .Ok(.Applied) => {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let id = pending.repo.id().to_owned()
+    let outcome = reset_outcome(move pending, id, hooks)
+    RepoResult { id, outcome }
+}
+
+priv fn reset_outcome(move pending: Pending, id: muster.identity.RepoId, hooks: Hooks) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let applied = muster.git.reset(pending.repo, pending.plan) catch {
+        err => return .Failed(err),
+    }
+    match applied {
+        .Applied => {
             let absolute = absolute_path(pending.repo.path().to_owned())
             let event = HookEvent.Reset {
-                repo: pending.repo.id().to_owned(),
+                repo: id.clone(),
                 path: absolute,
                 branch: pending.plan.update.branch,
                 old_commit: pending.plan.update.current_commit,
                 new_commit: pending.plan.update.target_commit,
             }
             let hook = run_hook(hooks, event)
-            Outcome.Reset(hook)
+            .Reset(hook)
         },
-        .Ok(.Blocked(reason)) => Outcome.Blocked(reason),
-        .Err(err) => Outcome.Failed(err),
+        .Blocked(reason) => .Blocked(reason),
     }
-    RepoResult { id: pending.repo.id().to_owned(), outcome }
 }
 
 priv fn apply_resets(mut batch: Batch, options: Options, output: Output)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, Terminal, std.tasks.Tasks } fails { RunError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let count = batch.resets.len()
     if count == 0 { return }
     let noun = if count == 1 { "repository" } else { "repositories" }
     let list = "Resetting $count $noun (--force-update; no prompt)\n"
     for pending in batch.resets {
-        list.push("${render_reset(pending.repo.id().to_owned(), pending.plan)}\n")
+        list.push("${render_reset(pending.repo.id(), pending.plan)}\n")
     }
     // The complete preview must reach stderr before any reset worker starts.
     write_reset_list(list)?
     let resets = std.mem.replace(mut batch.resets, [])
-    let items: Vec<Work> = []
-    for pending in move resets {
-        items.push(.Reset(move pending))
-    }
+    let items = [Work.Reset(move pending) for pending in move resets]
     // Reset workers send no Started events, so the coordinator never renders
     // progress for this phase.
     coordinate(mut batch, items, options, output)?

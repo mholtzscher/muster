@@ -1,6 +1,6 @@
 namespace muster
 
-pub fn decide_inspection(mode: Mode, move state: LocalState) -> InspectionDecision {
+priv fn decide_inspection(mode: Mode, move state: LocalState) -> InspectionDecision {
     match state {
         .Missing => .Clone,
         .Conflict(reason) => .Block(.Conflict(reason)),
@@ -11,7 +11,7 @@ pub fn decide_inspection(mode: Mode, move state: LocalState) -> InspectionDecisi
     }
 }
 
-pub fn decide_checkout(repo: Repository, checkout: Checkout) -> CheckoutDecision {
+priv fn decide_checkout(repo: Repository, checkout: Checkout) -> CheckoutDecision {
     match checkout.head {
         .Unborn => .Skip(.UnbornBranch),
         .Detached => .Block(.DetachedHead),
@@ -22,14 +22,14 @@ pub fn decide_checkout(repo: Repository, checkout: Checkout) -> CheckoutDecision
             }
             match branch.tracking {
                 .None => .Block(.MissingUpstream),
-                .Other(name) => .Block(.UnexpectedUpstream(name.clone())),
-                .Expected => .Fetch,
+                .Some(.Other(name)) => .Block(.UnexpectedUpstream(name.clone())),
+                .Some(.Expected) => .Fetch,
             }
         },
     }
 }
 
-pub fn decide_update(
+priv fn decide_update(
     mode: Mode,
     branch: str,
     move comparison: Comparison,
@@ -58,7 +58,7 @@ pub fn decide_update(
     .Reset(ResetPlan { update, commits_to_discard: count })
 }
 
-pub fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action {
+priv fn check_safety(move action: Action, move safety: OverwriteSafety) -> Action {
     match action {
         .FastForward(_) | .Reset(_) => match move safety {
             .Safe => action,

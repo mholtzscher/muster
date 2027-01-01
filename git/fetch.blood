@@ -4,10 +4,12 @@ priv fn resolve_commit(path: str, revision: str) -> CommitId
     needs { std.sys.Process } fails { muster.Diagnostic } {
     let raw = muster.checked_text(.Git, ["rev-parse", "--verify", "--end-of-options",
         "${revision}^{commit}"], path)?
-    if (raw.len() != 41 && raw.len() != 65) || !raw.ends_with("\n") {
+    let value = std.text.strip_suffix(raw, "\n") catch {
+        NotFound { .. } => fail invalid_git(.InvalidCommitHash)
+    }
+    if value.len() != 40 && value.len() != 64 {
         fail invalid_git(.InvalidCommitHash)
     }
-    let value = raw[0..raw.len() - 1].clone()
     for c in value.chars() {
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
             fail invalid_git(.InvalidCommitHash)
@@ -35,23 +37,22 @@ priv fn fetch_tip(path: str, branch: str) -> CommitId
     let _ = muster.checked_text(.Git, ["fetch", "--no-auto-maintenance", "--no-tags", "--no-prune", "--no-prune-tags",
         "--no-recurse-submodules", "--refmap=", "origin", "+$source:$target"], path)?
     let tip = resolve_commit(path, "FETCH_HEAD")?
-    if resolve_commit(path, target)?.value != tip.value { fail invalid_git(.TrackingTipChanged) }
+    if resolve_commit(path, target)? != tip { fail invalid_git(.TrackingTipChanged) }
     tip
 }
 
 pub fn fetch_default(repo: LocalClone, branch: str) -> CommitId
     needs { std.sys.Process } fails { muster.RepoError } {
-    match (try fetch_tip(repo.path, branch)) {
-        .Ok(tip) => tip,
-        .Err(e) => fail .FetchFailed(e),
+    fetch_tip(repo.path, branch) catch {
+        e => fail .FetchFailed(e),
     }
 }
 
 priv fn relation_from_counts(text: str) -> muster.Relation fails { muster.Diagnostic } {
-    let counts = text.trim().split("\t")
-    if counts.len() != 2 { fail invalid_git(.InvalidCommitCounts) }
-    let ahead = std.num.parse_u64(counts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git(.InvalidCommitCounts) }
-    let behind = std.num.parse_u64(counts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git(.InvalidCommitCounts) }
+    let line = std.text.strip_suffix(text, "\n") catch { NotFound { .. } => fail invalid_git(.InvalidCommitCounts) }
+    let pair = std.text.split_once(line, "\t") catch { NotFound { .. } => fail invalid_git(.InvalidCommitCounts) }
+    let ahead = std.num.parse_u64(pair.before) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git(.InvalidCommitCounts) }
+    let behind = std.num.parse_u64(pair.after) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid_git(.InvalidCommitCounts) }
     if text != "$ahead\t$behind\n" { fail invalid_git(.InvalidCommitCounts) }
     let local = muster.CommitCount.check(ahead)
     let remote = muster.CommitCount.check(behind)
@@ -74,8 +75,7 @@ priv fn compare_tip(path: str, remote: CommitId) -> muster.Comparison
 
 pub fn compare(repo: LocalClone, remote: CommitId) -> muster.Comparison
     needs { std.sys.Process } fails { muster.RepoError } {
-    match (try compare_tip(repo.path, remote)) {
-        .Ok(result) => result,
-        .Err(e) => fail .CompareFailed(e),
+    compare_tip(repo.path, remote) catch {
+        e => fail .CompareFailed(e),
     }
 }

@@ -24,74 +24,83 @@ priv fn setting_enabled(repo: LocalClone, setting: muster.CheckoutSetting) -> bo
 
 priv struct CaseCheck {
     enabled: bool,
-    seen: Map<str, str>,
+    seen: std.SecureMap<str, str>,
     issue: Option<muster.SafetyReason>,
 }
 
-priv fn path_has_non_ascii(path: str) -> bool {
+priv fn lower_ascii_only(path: view str) -> Option<str> {
+    let b = std.text.Builder.with_capacity(path.len())
     for i in 0..path.len() {
-        if path.byte(i) >= 128 { return true }
+        let byte = path.byte(i)
+        if byte >= 128 { return .None }
+        b.push_byte(std.text.ascii_lower(byte))
     }
-    false
+    .Some(std.text.Builder.finish(move b))
 }
 
 // Case-insensitive filesystems alias paths that differ only by ASCII case.
 // Reject non-ASCII names and any prefix whose original spelling conflicts.
-priv fn check_case_path(mut check: CaseCheck, path: str) {
+priv fn check_case_path(mut check: CaseCheck, path: view str) {
     if !check.enabled || check.issue.is_some() { return }
-    if path_has_non_ascii(path) {
-        check.issue = .Some(.NonAsciiPath(path.clone()))
+    let .Some(lower) = lower_ascii_only(path) else {
+        check.issue = .Some(.NonAsciiPath(path.to_owned()))
         return
     }
     for i in 1..=path.len() {
         if i < path.len() && path.byte(i) != 47 { continue }
-        let prefix = path[0..i].clone()
-        let key = std.text.ascii_lower_str(prefix)
-        if check.seen.lookup(key) is .Some(previous) {
+        let prefix: view str = path[..i]
+        let key: view str = lower[..i]
+        if check.seen.get_view_str(key) is .Some(previous) {
             if previous != prefix {
-                check.issue = .Some(.CaseAmbiguity(prefix))
+                check.issue = .Some(.CaseAmbiguity(prefix.to_owned()))
                 return
             }
         } else {
-            check.seen.insert(move key, move prefix)
+            check.seen.insert(key.to_owned(), prefix.to_owned())
         }
     }
 }
 
 priv fn update_layout(repo: LocalClone, prepared: bool) -> CaseCheck
-    needs { std.sys.Fs, std.sys.Process } fails { ProbeError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { ProbeError } {
     if probe_text(repo, ["rev-parse", "--git-dir"], .GitDirFailed)? != ".git\n" { fail .Blocked(.UnsupportedLayout) }
     let entries = std.sys.Fs.list(std.path.join(repo.path, ".git")) catch {
         std.sys.IoError { .. } => fail .Blocked(.ListGitDirFailed),
     }
-    let names: Set<str> = Set.new()
+    let names: std.SecureMap<str, ()> = std.SecureMap.new() catch {
+        std.sys.IoError { .. } => fail .Blocked(.ListGitDirFailed),
+    }
     for entry in entries {
-        let _ = names.insert(entry.name.clone())
+        let _ = names.ensure_str(entry.name, ())
     }
     // MERGE_MSG and sequencer can accompany several different operations.
-    if names.contains("CHERRY_PICK_HEAD") { fail .Blocked(.CherryPick) }
-    if names.contains("REVERT_HEAD") { fail .Blocked(.Revert) }
-    if names.contains("MERGE_HEAD") { fail .Blocked(.Merge) }
-    if names.contains("REBASE_HEAD") || names.contains("rebase-merge") { fail .Blocked(.Rebase) }
-    if names.contains("rebase-apply") { fail .Blocked(.RebaseApply) }
-    if names.contains("BISECT_START") || names.contains("BISECT_LOG") { fail .Blocked(.Bisect) }
-    if names.contains("sequencer") { fail .Blocked(.Sequencer) }
-    if names.contains("MERGE_MSG") { fail .Blocked(.MergeMessage) }
-    if names.contains("index.lock") { fail .Blocked(.IndexLock) }
-    if !prepared && names.contains("HEAD.lock") { fail .Blocked(.HeadLock) }
+    if names.contains_str("CHERRY_PICK_HEAD") { fail .Blocked(.CherryPick) }
+    if names.contains_str("REVERT_HEAD") { fail .Blocked(.Revert) }
+    if names.contains_str("MERGE_HEAD") { fail .Blocked(.Merge) }
+    if names.contains_str("REBASE_HEAD") || names.contains_str("rebase-merge") { fail .Blocked(.Rebase) }
+    if names.contains_str("rebase-apply") { fail .Blocked(.RebaseApply) }
+    if names.contains_str("BISECT_START") || names.contains_str("BISECT_LOG") { fail .Blocked(.Bisect) }
+    if names.contains_str("sequencer") { fail .Blocked(.Sequencer) }
+    if names.contains_str("MERGE_MSG") { fail .Blocked(.MergeMessage) }
+    if names.contains_str("index.lock") { fail .Blocked(.IndexLock) }
+    if !prepared && names.contains_str("HEAD.lock") { fail .Blocked(.HeadLock) }
     if setting_enabled(repo, .SparseCheckout)? { fail .Blocked(.SparseCheckoutEnabled) }
     let ignore_case = setting_enabled(repo, .IgnoreCase)?
     let index = probe_text(repo, ["ls-files", "-v", "--stage", "-z"], .IndexFailed)?
-    let check = CaseCheck { enabled: ignore_case, seen: Map.new(), issue: .None }
-    for record in index.split("\0") {
+    let seen: std.SecureMap<str, str> = std.SecureMap.new() catch {
+        std.sys.IoError { .. } => fail .Blocked(.IndexFailed),
+    }
+    let check = CaseCheck { enabled: ignore_case, seen, issue: .None }
+    for record in std.text.split_views(index, "\0") {
         if record.is_empty() { continue }
         if !record.starts_with("H ") { fail .Blocked(.UnsupportedIndex) }
         let tab = record.find("\t") catch { NotFound { .. } => fail .Blocked(.UnsupportedIndex) }
+        let path: view str = record[tab + 1..]
         if record.starts_with("H 160000 ") {
-            fail .Blocked(.Submodule(record[tab + 1..record.len()].clone()))
+            fail .Blocked(.Submodule(path.to_owned()))
         }
         if ignore_case {
-            check_case_path(mut check, record[tab + 1..record.len()].clone())
+            check_case_path(mut check, path)
         }
     }
     check
@@ -99,36 +108,41 @@ priv fn update_layout(repo: LocalClone, prepared: bool) -> CaseCheck
 
 // Tree entries catch a local file blocking a directory. Check ancestors
 // separately for a target leaf replacing a local directory.
-priv fn update_collisions_checked(tree: str, others: str, mut check: CaseCheck) -> muster.OverwriteSafety {
-    let leaves: Set<str> = Set.new()
-    let directories: Set<str> = Set.new()
-    for record in tree.split("\0") {
+priv fn update_collisions_checked(tree: str, others: str, mut check: CaseCheck) -> muster.OverwriteSafety
+    needs { std.sys.Random } {
+    let leaves: std.SecureMap<str, ()> = std.SecureMap.new() catch {
+        std.sys.IoError { .. } => return .Indeterminate(.TreeFailed),
+    }
+    let directories: std.SecureMap<str, ()> = std.SecureMap.new() catch {
+        std.sys.IoError { .. } => return .Indeterminate(.TreeFailed),
+    }
+    for record in std.text.split_views(tree, "\0") {
         if record.is_empty() { continue }
         let tab = record.find("\t") catch { NotFound { .. } => return .Indeterminate(.MalformedTree) }
-        let name = record[tab + 1..record.len()].clone()
+        let name: view str = record[tab + 1..]
         check_case_path(mut check, name)
         if record.starts_with("040000 tree ") {
-            let _ = directories.insert(move name)
+            let _ = directories.ensure_str(name, ())
         } else if record.starts_with("100644 blob ") || record.starts_with("100755 blob ") || record.starts_with("120000 blob ") {
-            let _ = leaves.insert(move name)
+            let _ = leaves.ensure_str(name, ())
         } else {
-            if record.starts_with("160000 commit ") { return .Indeterminate(.Submodule(name)) }
-            return .Indeterminate(.UnsupportedTree(name))
+            if record.starts_with("160000 commit ") { return .Indeterminate(.Submodule(name.to_owned())) }
+            return .Indeterminate(.UnsupportedTree(name.to_owned()))
         }
     }
     let collisions: Vec<str> = []
-    for file in others.split("\0") {
+    for file in std.text.split_views(others, "\0") {
         if file.is_empty() { continue }
-        let name = if file.ends_with("/") { file[0..file.len() - 1].clone() } else { file.clone() }
+        let name: view str = if file.ends_with("/") { file[..file.len() - 1] } else { file }
         check_case_path(mut check, name)
-        let hit = directories.contains(name) || leaves.contains(name)
+        let hit = directories.contains_str(name) || leaves.contains_str(name)
         for i in 0..name.len() {
-            if name.byte(i) == 47 && leaves.contains(name[0..i]) {
+            if name.byte(i) == 47 && leaves.contains_str(name[..i]) {
                 hit = true
                 break
             }
         }
-        if hit { collisions.push(move name) }
+        if hit { collisions.push(name.to_owned()) }
     }
     if !collisions.is_empty() { return .Collision(move collisions) }
     match check.issue {
@@ -158,7 +172,7 @@ priv fn check_case_directories(repo_path: str, mut check: CaseCheck) -> bool
 }
 
 priv fn update_probe(repo: LocalClone, plan: muster.UpdatePlan, prepared: bool) -> muster.OverwriteSafety
-    needs { std.sys.Fs, std.sys.Process } fails { ProbeError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { ProbeError } {
     let case_check = update_layout(repo, prepared)?
     let target = plan.target_commit.value
     let tree = probe_text(repo, ["ls-tree", "-rtz", target.clone()], .TreeFailed)?
@@ -193,7 +207,7 @@ priv fn update_probe(repo: LocalClone, plan: muster.UpdatePlan, prepared: bool) 
 }
 
 pub fn overwrite_safety(repo: LocalClone, update: muster.UpdatePlan) -> muster.OverwriteSafety
-    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.RepoError } {
     if !update_identity(repo)? { return .Indeterminate(.IdentityChanged) }
     let result = try {
         update_probe(repo, update, false)?
@@ -218,7 +232,7 @@ priv fn update_matches(repo: LocalClone, plan: muster.UpdatePlan, discard: Optio
     if !update_identity(repo)? { return false }
     let state = checkout(repo)?
     let .Branch(branch) = state.head else { return false }
-    if branch.name != plan.branch || !(branch.tracking is .Expected) || !(state.changes is .Clean) { return false }
+    if branch.name != plan.branch || !(branch.tracking is .Some(.Expected)) || !(state.changes is .Clean) { return false }
     let comparison = compare(repo, plan.target_commit)?
     if comparison.local.value != plan.current_commit.value { return false }
     match comparison.relation {
@@ -276,7 +290,7 @@ priv fn update_exchange(mut child: std.sys.IoChild, request: str, expected: str)
 }
 
 priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.Diagnostic } {
     // Both refs are now locked. Reinspect the checkout in case the path,
     // symbolic HEAD, index or working files changed while waiting for Git.
     if !(update_matches(repo, plan, discard) ?? false) || !update_refs_match(repo, plan) { return false }
@@ -291,7 +305,7 @@ priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster
 }
 
 priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { muster.Diagnostic } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.Diagnostic } {
     let cmd = std.sys.command("/usr/bin/env")
     cmd.args = muster.child_args(.Git, ["update-ref", "--stdin", "--no-deref", "-m", "muster: update"])
     cmd.cwd = repo.path.clone()
@@ -335,7 +349,7 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
 }
 
 priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> muster.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.RepoError } {
     if !update_identity(repo)? { return .Blocked(.StalePlan) }
     if std.sys.Fs.exists(std.path.join(repo.path, ".git/refs/heads/${plan.branch}.lock")) ?? true {
         return .Blocked(.StalePlan)
@@ -347,11 +361,11 @@ priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<
 }
 
 pub fn fast_forward(repo: LocalClone, plan: muster.UpdatePlan) -> muster.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.RepoError } {
     apply_update(repo, plan, .None)?
 }
 
 pub fn reset(repo: LocalClone, plan: muster.ResetPlan) -> muster.ApplyResult
-    needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { muster.RepoError } {
     apply_update(repo, plan.update, .Some(plan.commits_to_discard))?
 }
