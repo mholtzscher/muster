@@ -53,7 +53,8 @@ priv fn escaped_field(text: str) -> str {
 }
 
 priv fn visible_option_error(text: str) -> str {
-    if text.contains("://") || text.contains("ghp_") || text.contains("github_pat_") {
+    if text.contains("@") || text.contains("=") || text.contains("://") ||
+        text.contains("ghp_") || text.contains("github_pat_") {
         return "[redacted]"
     }
     escape_display(text, 512)
@@ -126,6 +127,8 @@ priv fn diagnostic(d: Diagnostic) -> str {
 priv fn render_run_error(err: RunError) -> str {
     let cause = match err {
         .InvalidOptions(msg) => "invalid options: ${visible_option_error(msg)}",
+        .InvalidConfig { path, line, col, msg } =>
+            "invalid TOML in ${visible(path)} at $line:$col: ${escape_display(msg, 256)}",
         .MissingTool(tool) => "missing ${tool_name(tool)}; install ${tool_name(tool)} and check PATH",
         .AuthenticationFailed(d) => "GitHub authentication required (${diagnostic(d)})\n\n  Run `gh auth login` to authenticate.",
         .DiscoveryFailed(d) => "repository discovery failed (${diagnostic(d)})",
@@ -222,8 +225,10 @@ priv fn blocked_text(reason: BlockReason) -> str {
 priv struct Output {
     interactive: bool,
     color: bool,
+    stderr_color: bool = false,
     usable_columns: u64,
     repo_width: u64,
+    label_width: u64 = 10,
     quiet: bool = false,
 }
 
@@ -264,13 +269,7 @@ priv fn append_name(mut line: str, name: str, width: u64, indent: str) -> () {
 }
 
 priv fn result_line(name: str, label: str, code: str, output: Output, detail: str) -> str {
-    let label_col: u64 = if label.len() + 2 <= 10 {
-        10
-    } else if label.len() + 2 <= 14 {
-        14
-    } else {
-        label.len() + 2
-    }
+    let label_col = std.num.max(output.label_width, label.len() + 2)
     let prefix_width = 2 + label_col
     let indent = std.text.repeat(" ", prefix_width)
     let line = "  "

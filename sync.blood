@@ -6,7 +6,8 @@ priv fn sync(options: Options) -> Report
     fails { RunError } {
     let start = std.sys.Clock.now()
     let progress = !options.json && progress_enabled()
-    let color = !options.json && Terminal.color_enabled(options.color)
+    let color = !options.json && Terminal.color_enabled(options.color, 1)
+    let stderr_color = !options.json && Terminal.color_enabled(options.color, 2)
     let login = target_login(options.target)
     let inventory = if show_discovery_progress(progress, login) {
         discover_with_progress(options.target, login, color)?
@@ -26,8 +27,10 @@ priv fn sync(options: Options) -> Report
     let output = Output {
         interactive: progress,
         color,
+        stderr_color,
         usable_columns: if progress { effective_columns() } else { 0 },
         repo_width: if progress { repo_field_width(matched.repositories) } else { 11 },
+        label_width: if options.dry_run { 14 } else { 10 },
         quiet: options.json,
     }
     if !options.json {

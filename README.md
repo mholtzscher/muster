@@ -46,7 +46,7 @@ Run `./muster --help`, `./muster org --help`, or `./muster user --help` for all 
 | `--config <PATH>` | `-c` | Yes | Yes (and `config`) | Path to `config.toml` |
 | `--clone-only` | | Yes | Yes | Leave existing clones unchanged |
 | `--force-update` | `-f` | No | Yes | Reset ahead or diverged default branches without prompting |
-| `--dry-run` | `-n` | Yes | Yes | Plan actions (`would clone`, `would update`, `would reset`) without writing changes or running hooks |
+| `--dry-run` | `-n` | Yes | Yes | Plan actions (`would clone`, `would update`, `would reset`) without cloning, modifying checkouts, or running hooks (still fetches remote refs) |
 | `--no-hooks` | | Yes | Yes | Skip configured `post_clone` and `post_update` hooks |
 | `--verbose` / `--no-verbose` | `-v` | Yes | Yes | Show or hide `current` and `skipped` repositories |
 | `--color <WHEN>` | | Yes | Yes | Color output: `auto`, `always`, or `never` `[default: auto]` |

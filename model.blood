@@ -322,6 +322,7 @@ pub fn Diagnostic.with_cause(d: Diagnostic, cause: DiagnosticCause) -> Diagnosti
 
 pub enum RunError {
     InvalidOptions(str),
+    InvalidConfig { path: str, line: u64, col: u64, msg: str },
     MissingTool(Tool),
     AuthenticationFailed(Diagnostic),
     DiscoveryFailed(Diagnostic),

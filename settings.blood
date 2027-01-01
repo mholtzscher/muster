@@ -190,7 +190,7 @@ priv fn resolve_options_with_layers(move target: Target, move flags: SyncOptions
 priv fn parse_config_toml(text: str, path: str) -> toml.Value fails { RunError } {
     let parsed = toml.parse(text) catch {
         toml.Error { line, col, msg, .. } =>
-            fail .InvalidOptions("invalid TOML in $path at $line:$col: $msg"),
+            fail .InvalidConfig { path: path.clone(), line, col, msg },
     }
     validate_config_keys(parsed)?
     parsed

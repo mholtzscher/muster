@@ -47,7 +47,7 @@ priv struct RootOptions {
     /// Leave existing clones unchanged.
     @cli.Command(section: "Update Mode")
     clone_only: bool = false,
-    /// Plan repository actions without writing changes or running hooks.
+    /// Plan actions without cloning, modifying checkouts, or running hooks.
     @cli.Command(section: "Update Mode", short: "n")
     dry_run: bool = false,
     /// Skip configured post-clone and post-update hooks.
@@ -108,7 +108,7 @@ priv struct SyncOptions {
     /// Can remove local commits from a branch without prompting.
     @cli.Command(section: "Update Mode", short: "f")
     force_update: bool = false,
-    /// Plan repository actions without writing changes or running hooks.
+    /// Plan actions without cloning, modifying checkouts, or running hooks.
     @cli.Command(section: "Update Mode", short: "n")
     dry_run: bool = false,
     /// Shell command to run in each newly cloned repository.

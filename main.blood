@@ -2,12 +2,23 @@ namespace muster
 
 priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
     std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
-    let report = sync(options)?
     if options.json {
-        let payload = std.json.encode(build_json_report(options, report))
-        write_stdout("$payload\n")?
-        return exit_status(report)
+        return match (try sync(options)) {
+            .Ok(report) => {
+                let payload = std.json.encode(build_json_report(options, report))
+                write_stdout("$payload\n")?
+                exit_status(report)
+            },
+            .Err(err) => {
+                if err is .OutputFailed(_) { fail err }
+                write_stderr("${render_run_error(err)}\n")?
+                let payload = std.json.encode(build_json_error_report(options, err))
+                write_stdout("$payload\n")?
+                2
+            },
+        }
     }
+    let report = sync(options)?
     let summary = if progress_enabled() {
         summary_at_width(report, effective_columns())
     } else {
@@ -19,7 +30,7 @@ priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Proc
 
 priv fn run_bare_json(move targets: Vec<Options>, dry_run: bool) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
-        std.sys.Clock, Terminal, std.tasks.Tasks }
+        std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks }
     fails { RunError } {
     let status: u8 = 0
     let reports: Vec<JsonReport> = []
@@ -32,7 +43,7 @@ priv fn run_bare_json(move targets: Vec<Options>, dry_run: bool) -> u8
             },
             .Err(err) => {
                 if err is .OutputFailed(_) { fail err }
-                let text = "${options.target.login()}: ${render_run_error(err)}\n"
+                let text = "${target_login(options.target)}: ${render_run_error(err)}\n"
                 write_stderr(text)?
                 status = 2
                 reports.push(build_json_error_report(options, err))

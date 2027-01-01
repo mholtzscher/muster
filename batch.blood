@@ -109,6 +109,7 @@ priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, output:
     if !output.quiet {
         let current = output
         if current.interactive { current.usable_columns = effective_columns() }
+        if result.outcome.is_error() { current.color = current.stderr_color }
         if render_result(result, verbose, current) is .Some(line) {
             if outcome_is_error(result.outcome) {
                 write_stderr("$line\n")?

@@ -58,6 +58,7 @@ priv fn parse_error(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fa
         ""
     } catch {
         RunError.InvalidOptions(message) => message.clone(),
+        RunError.InvalidConfig { path, line, col, msg } => "invalid TOML in $path at $line:$col: $msg",
         cli.Usage { code, .. } => if code == 0 { "help" } else { "usage" },
         _ => ?,
     }
@@ -69,6 +70,7 @@ priv fn bare_parse_error() -> str needs { std.sys.Env, std.sys.Fs } fails { RunE
         ""
     } catch {
         RunError.InvalidOptions(message) => message.clone(),
+        RunError.InvalidConfig { path, line, col, msg } => "invalid TOML in $path at $line:$col: $msg",
         _ => ?,
     }
 }
@@ -120,7 +122,12 @@ test "invalid winners and malformed files fail before sync" {
         std.sys.write_text(path, "workers = 4\nbroken\n")?
         let missing_eq = parse_error(["user", "a"])?
         assert missing_eq == "invalid TOML in /home/test/.config/muster/config.toml at 2:7: expected '=' after a key"
-        assert render_run_error(.InvalidOptions(missing_eq)).contains("at 2:7: expected '=' after a key")
+        assert render_run_error(.InvalidConfig {
+            path: path.clone(),
+            line: 2,
+            col: 7,
+            msg: "expected '=' after a key",
+        }).contains("at 2:7: expected '=' after a key")
         assert parse_error(["org", "--help"])? == "help"
         assert parse_error(["--version"])? == "help"
     }
@@ -737,6 +744,7 @@ priv fn config_cmd_output(options: ConfigOptions) -> Result<str, str>
         match (try run_config(options)) {
             .Ok(_) => .Ok(std.sys.Stdio.Capture.stdout_text() ?? ""),
             .Err(.InvalidOptions(msg)) => .Err(msg),
+            .Err(.InvalidConfig { path, line, col, msg }) => .Err("invalid TOML in $path at $line:$col: $msg"),
             .Err(_) => .Err("unexpected error"),
         }
     }
@@ -776,6 +784,11 @@ test "XDG_CONFIG_HOME, MUSTER_CONFIG, --config, config --path and config --check
         assert parse_error(["org", "acme", "-c", "/cli/cfg.toml"])? == "no config file at /cli/cfg.toml"
         assert config_cmd_output(ConfigOptions { init: true, config: .Some("/cli/cfg.toml") }) ==
             .Ok("created /cli/cfg.toml\n")
+        // Bare filename in current directory (empty parent) must also initialize cleanly.
+        assert config_cmd_output(ConfigOptions { init: true, config: .Some("muster.toml") }) ==
+            .Ok("created muster.toml\n")
+        assert config_cmd_output(ConfigOptions { check: true, config: .Some("muster.toml") }) ==
+            .Ok("muster.toml is valid\n")
         std.sys.write_text("/cli/cfg.toml", "dir = 'from-cli-cfg'\n[user.octo]\n")?
         assert parse(argv(["user", "octo", "-c", "/cli/cfg.toml"]))?.directory == "from-cli-cfg"
         let bare_cli = parse_bare(RootOptions { config: .Some("/cli/cfg.toml") })?

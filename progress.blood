@@ -11,7 +11,7 @@ priv fn show_discovery_progress(progress: bool, login: str) -> bool {
 
 priv service Terminal {
     fn columns() -> u64;
-    fn color_enabled(mode: std.sys.ColorMode) -> bool;
+    fn color_enabled(mode: std.sys.ColorMode, fd: i32) -> bool;
 }
 
 priv layer LiveTerminal: Terminal needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.os.Libc } {
@@ -23,8 +23,8 @@ priv layer LiveTerminal: Terminal needs { std.sys.Tty, std.sys.Env, std.sys.Stdi
         0
     }
 
-    fn color_enabled(mode: std.sys.ColorMode) -> bool {
-        std.sys.ColorMode.is_enabled(mode, 1)
+    fn color_enabled(mode: std.sys.ColorMode, fd: i32) -> bool {
+        std.sys.ColorMode.is_enabled(mode, fd)
     }
 }
 

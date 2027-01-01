@@ -360,14 +360,26 @@ test "dry-run outcomes render clear lines and summaries with clean exit status" 
     let would_clone = sample_named_result("alpha", .WouldClone)?
     let would_update = sample_named_result("beta", .WouldFastForward { commits: 3 })?
     let would_reset = sample_named_result("gamma", .WouldReset { commits_to_discard: 1 })?
-    assert (render_plain_result(would_clone, false, false) ?? "") == "  would clone   alpha"
-    assert (render_plain_result(would_clone, false, true) ?? "") == "  \x1b[32mwould clone\x1b[0m   alpha"
-    assert (render_plain_result(would_update, false, false) ?? "") == "  would update  beta  3 commits"
-    assert (render_plain_result(would_update, false, true) ?? "") == "  \x1b[36mwould update\x1b[0m  beta  3 commits"
-    assert (render_plain_result(would_reset, false, false) ?? "") == "  would reset   gamma  1 local commit"
-    assert (render_plain_result(would_reset, false, true) ?? "") == "  \x1b[35mwould reset\x1b[0m   gamma  1 local commit"
-    assert (render_result(would_update, false, tty_output(false, 79, 11)) ?? "") ==
+    let dry_plain = Output { interactive: false, color: false, usable_columns: 0, repo_width: 11, label_width: 14 }
+    let dry_color = Output { interactive: false, color: true, usable_columns: 0, repo_width: 11, label_width: 14 }
+    assert (render_result(would_clone, false, dry_plain) ?? "") == "  would clone   alpha"
+    assert (render_result(would_clone, false, dry_color) ?? "") == "  \x1b[32mwould clone\x1b[0m   alpha"
+    assert (render_result(would_update, false, dry_plain) ?? "") == "  would update  beta  3 commits"
+    assert (render_result(would_update, false, dry_color) ?? "") == "  \x1b[36mwould update\x1b[0m  beta  3 commits"
+    assert (render_result(would_reset, false, dry_plain) ?? "") == "  would reset   gamma  1 local commit"
+    assert (render_result(would_reset, false, dry_color) ?? "") == "  \x1b[35mwould reset\x1b[0m   gamma  1 local commit"
+    let dry_tty = Output {
+        interactive: true,
+        color: false,
+        stderr_color: false,
+        usable_columns: 79,
+        repo_width: 11,
+        label_width: 14,
+    }
+    assert (render_result(would_update, false, dry_tty) ?? "") ==
         "  would update  beta       3 commits"
+    assert (render_result(sample_named_result("beta", .Blocked(.DirtyWorkingTree))?, false, dry_tty) ?? "") ==
+        "  blocked       beta       uncommitted changes"
 
     let clean = Report {
         results: [would_clone, would_update, would_reset],
@@ -443,4 +455,20 @@ test "JSON report encodes and decodes single-target and bare multi-target runs d
         "error: invalid options: [redacted]"
     assert render_run_error(.InvalidOptions("ghp_secret_token")) ==
         "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidOptions("TOKEN=secret")) ==
+        "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidOptions("user@host")) ==
+        "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidConfig {
+        path: "/etc/muster.toml",
+        line: 2,
+        col: 7,
+        msg: "expected '=' after a key",
+    }) == "error: invalid TOML in /etc/muster.toml at 2:7: expected '=' after a key"
+    assert render_run_error(.InvalidConfig {
+        path: "/home/user@host/config.toml",
+        line: 1,
+        col: 1,
+        msg: "bad",
+    }) == "error: invalid TOML in [redacted] at 1:1: bad"
 }

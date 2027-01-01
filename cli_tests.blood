@@ -199,6 +199,7 @@ priv fn hook_help(words: Vec<str>) -> bool {
             message.contains("--post-update") && message.contains("--no-hooks") &&
             !message.contains("[default: ]"),
         RunError.InvalidOptions(_) => false,
+        RunError.InvalidConfig { .. } => false,
         RunError.MissingTool(_) => false,
         RunError.AuthenticationFailed(_) => false,
         RunError.DiscoveryFailed(_) => false,
@@ -279,6 +280,7 @@ priv fn filter_help(words: Vec<str>) -> bool {
             !message.contains("--no-filters") &&
             !message.contains("[default: false]") && !message.contains("[default: ]"),
         RunError.InvalidOptions(_) => false,
+        RunError.InvalidConfig { .. } => false,
         RunError.MissingTool(_) => false,
         RunError.AuthenticationFailed(_) => false,
         RunError.DiscoveryFailed(_) => false,

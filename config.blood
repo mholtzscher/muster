@@ -110,8 +110,10 @@ priv fn init_config(path: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails {
     let parent = std.path.parent(path) catch {
         std.NotFound { .. } => fail .InvalidOptions("could not create $path"),
     }
-    std.sys.Fs.make_dir_all(parent) catch {
-        std.sys.IoError { .. } => fail .InvalidOptions("could not create $parent"),
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch {
+            std.sys.IoError { .. } => fail .InvalidOptions("could not create $parent"),
+        }
     }
     let dest = std.path.OsPath.from_str(path)
     let staged = std.sys.AtomicFile.create_os(dest, 0o600) catch {
