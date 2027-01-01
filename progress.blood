@@ -9,8 +9,20 @@ priv fn show_discovery_progress(progress: bool, login: str) -> bool {
     progress && muster.identity.valid_owner(login)
 }
 
+priv service Terminal { fn columns() -> u64; }
+
+priv layer LiveTerminal: Terminal needs { std.sys.Tty, std.os.Libc } {
+    fn columns() -> u64 {
+        let fd = std.os.from_raw(1)
+        let size = try std.sys.Tty.winsize(fd)
+        let _ = std.os.into_raw(move fd)
+        if size is .Ok(window) { return window.cols.to_u64() }
+        0
+    }
+}
+
 priv fn wait_for_check<T>(channel: std.sync.Channel<T>, checked: u64, total: u64, active: Vec<ActiveRepo>, color: bool)
-    -> T needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
+    -> T needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
     if active.is_empty() {
         return channel.recv() catch {
             std.sync.ChannelClosed { .. } => fail .OutputFailed("completion channel closed"),
@@ -21,19 +33,11 @@ priv fn wait_for_check<T>(channel: std.sync.Channel<T>, checked: u64, total: u64
     wait_with_progress(channel, phase, move display)?
 }
 
-priv fn terminal_columns() -> u64 needs { std.sys.Tty, std.os.Libc } {
-    let fd = std.os.from_raw(1)
-    let size = try std.sys.Tty.winsize(fd)
-    let _ = std.os.into_raw(move fd)
-    if size is .Ok(window) { return window.cols.to_u64() }
-    0
-}
-
 priv fn clear_progress(visible_width: u64, before: u64, after: u64) needs { std.sys.Stdio } fails { RunError } {
     if after > 0 && after < before && visible_width > after {
-        stdout("\x1b[J")?
+        write_stdout("\x1b[J")?
     } else {
-        stdout("\x1b[2K")?
+        write_stdout("\x1b[2K")?
     }
 }
 
@@ -70,24 +74,24 @@ priv fn colored_spinner(text: str, frame: str) -> str {
 }
 
 priv fn start_progress(phase: Progress, color: bool) -> ProgressDisplay
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
-    let columns = terminal_columns()
+    needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
+    let columns = Terminal.columns()
     let now_ns = std.sys.Clock.now()
     let text = render_progress(phase, now_ns, columns)
     let width = std.text.str_width(text)
     let written = if color { colored_spinner(text, spinner_frame(now_ns)) } else { text }
     // Park on the first row before a resize can reflow the line during the wait.
-    stdout("\r$written\r")?
+    write_stdout("\r$written\r")?
     ProgressDisplay { width, columns, color }
 }
 
 priv fn wait_with_progress<T>(channel: std.sync.Channel<T>, phase: Progress,
     move initial: ProgressDisplay) -> T
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.os.Libc } fails { RunError } {
+    needs { std.sys.Stdio, std.sys.Clock, Terminal } fails { RunError } {
     let display = move initial
     loop {
         let event = channel.recv_timeout(SPINNER_TICK_NS)
-        clear_progress(display.width, display.columns, terminal_columns())?
+        clear_progress(display.width, display.columns, Terminal.columns())?
         if event is .Err(.Timeout) {
             display = start_progress(phase, display.color)?
             continue

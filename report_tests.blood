@@ -46,24 +46,74 @@ test "failure categories survive while untrusted stderr is omitted" {
     let d = Diagnostic {
         tool: .Git,
         failure: .Terminated(.Code { code: 7 }),
-        detail: "https://secret@github.com/\n\x1b[31m",
     }
-    let failed = sample_result(.Failed(.FetchFailed(d.clone())))?
+    let failed = sample_result(.Failed(.FetchFailed(d)))?
     assert (render_plain_result(failed, false, true) ?? "") == "  \x1b[31mfailed\x1b[0m    docs  fetch failed (git: exit code 7)"
     assert exit_status(Report { results: [failed], filtered: 0, elapsed_ns: 0 }) == 1
     d.tool = .Gh
     d.failure = .Terminated(.Signal { number: 9 })
-    assert render_run_error(.DiscoveryFailed(d.clone())) == "error: repository discovery failed (gh: signal 9)"
+    assert render_run_error(.DiscoveryFailed(d)) == "error: repository discovery failed (gh: signal 9)"
     d.failure = .Terminated(.Unknown)
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("unknown termination status")
+    assert render_run_error(.DiscoveryFailed(d)).contains("unknown termination status")
     d.failure = .Timeout
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("timed out")
+    assert render_run_error(.DiscoveryFailed(d)).contains("timed out")
     d.failure = .Spawn
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("could not start")
+    assert render_run_error(.DiscoveryFailed(d)).contains("could not start")
     d.failure = .Truncated
-    assert render_run_error(.DiscoveryFailed(d.clone())).contains("output truncated")
+    assert render_run_error(.DiscoveryFailed(d)).contains("output truncated")
     assert render_run_error(.AuthenticationFailed(d)).ends_with("Run `gh auth login` to authenticate.")
     assert !render_run_error(.InvalidDestination("https://secret@github.com")).contains("secret")
+}
+
+test "diagnostic causes replace generic invalid output and pair with termination reasons" {
+    let uncategorized = Diagnostic { tool: .Gh, failure: .InvalidOutput }
+    assert diagnostic(uncategorized) == "gh: invalid output"
+    assert render_run_error(.DiscoveryFailed(uncategorized)) == "error: repository discovery failed (gh: invalid output)"
+
+    let protocol = Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .Some(.InvalidGitProtocol) }
+    assert diagnostic(protocol) == "gh: invalid git_protocol setting"
+    assert render_run_error(.DiscoveryFailed(protocol)) == "error: repository discovery failed (gh: invalid git_protocol setting)"
+
+    let clone_verify = Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(.CloneVerificationFailed) }
+    let clone_failed = sample_result(.Failed(.CloneFailed(clone_verify)))?
+    assert (render_plain_result(clone_failed, false, false) ?? "") == "  failed    docs  clone failed (git: clone verification failed); inspect destination before retrying"
+
+    let checkout_verify = Diagnostic {
+        tool: .Git,
+        failure: .Terminated(.Code { code: 1 }),
+        cause: .Some(.CheckoutVerificationFailed),
+    }
+    assert diagnostic(checkout_verify) == "git: checkout verification failed (exit code 1)"
+    let ff_failed = sample_result(.Failed(.FastForwardFailed(checkout_verify)))?
+    assert (render_plain_result(ff_failed, false, false) ?? "") == "  failed    docs  fast-forward failed (git: checkout verification failed (exit code 1)); inspect index and worktree before retrying"
+
+    let prepare_timeout = Diagnostic { tool: .Git, failure: .Timeout, cause: .Some(.RefTransactionPrepareFailed) }
+    assert diagnostic(prepare_timeout) == "git: ref transaction prepare failed (timed out)"
+
+    let terminated = Diagnostic { tool: .Git, failure: .Terminated(.Code { code: 1 }) }
+    assert terminated.with_cause(.PartialCheckout) == Diagnostic {
+        tool: .Git,
+        failure: .Terminated(.Code { code: 1 }),
+        cause: .Some(.PartialCheckout),
+    }
+    assert checkout_verify.with_cause(.PartialCheckout) == checkout_verify
+    let spawn = Diagnostic { tool: .Git, failure: .Spawn }
+    assert spawn.with_cause(.InvalidBranch) == spawn
+
+    let causes: Vec<DiagnosticCause> = [
+        .MalformedAccount, .InvalidActiveLogin, .InvalidGitProtocol, .MalformedPages,
+        .MissingPage, .EmptyPage, .UnexpectedOwner, .InvalidVisibility, .InconsistentVisibility,
+        .InvalidOwner, .InvalidRepoName, .InvalidDefaultBranch, .ConflictingEntries,
+        .InvalidUtf8, .InvalidSymbolicHead, .InvalidCommitHash, .InvalidBranch,
+        .SymbolicTrackingRef, .TrackingTipChanged, .InvalidCommitCounts,
+        .CloneVerificationFailed, .PartialCheckout, .CheckoutVerificationFailed,
+        .RefsChangedAfterCheckout, .CheckoutReplaced, .RefTransactionPrepareFailed,
+        .RefTransactionCommitFailed, .RefTransactionAbortFailed,
+    ]
+    for cause in causes {
+        let text = diagnostic_cause_text(cause)
+        assert !text.is_empty() && !text.contains("\n")
+    }
 }
 
 test "escape controls and bound collision lines after escaping" {

@@ -74,5 +74,5 @@ pub fn clone_repo(repo: muster.Repository, destination: str, protocol: muster.Pr
         if local.root_id == .Some(id) { return .Applied }
     }
     if inspected is .Err(.InspectFailed(d)) { fail .CloneFailed(d) }
-    fail .CloneFailed(invalid_git("Clone failed verification"))
+    fail .CloneFailed(invalid_git(.CloneVerificationFailed))
 }

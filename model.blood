@@ -188,10 +188,10 @@ pub enum BlockReason {
 
 pub enum ApplyResult { Applied, Blocked(BlockReason) }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum Tool { Gh, Git }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub enum ProcessFailure {
     Spawn,
     Terminated(std.sys.Exit),
@@ -221,10 +221,50 @@ pub enum HookStatus {
     Failed(HookFailure),
 }
 
+@derive(Copy, std.Eq)
+pub enum DiagnosticCause {
+    MalformedAccount,
+    InvalidActiveLogin,
+    InvalidGitProtocol,
+    MalformedPages,
+    MissingPage,
+    EmptyPage,
+    UnexpectedOwner,
+    InvalidVisibility,
+    InconsistentVisibility,
+    InvalidOwner,
+    InvalidRepoName,
+    InvalidDefaultBranch,
+    ConflictingEntries,
+    InvalidUtf8,
+    InvalidSymbolicHead,
+    InvalidCommitHash,
+    InvalidBranch,
+    SymbolicTrackingRef,
+    TrackingTipChanged,
+    InvalidCommitCounts,
+    CloneVerificationFailed,
+    PartialCheckout,
+    CheckoutVerificationFailed,
+    RefsChangedAfterCheckout,
+    CheckoutReplaced,
+    RefTransactionPrepareFailed,
+    RefTransactionCommitFailed,
+    RefTransactionAbortFailed,
+}
+
+@derive(Copy, std.Eq)
 pub struct Diagnostic {
     pub tool: Tool,
     pub failure: ProcessFailure,
-    pub detail: str,
+    pub cause: Option<DiagnosticCause> = .None,
+}
+
+pub fn Diagnostic.with_cause(d: Diagnostic, cause: DiagnosticCause) -> Diagnostic {
+    if !(d.failure is .Spawn) && d.cause is .None {
+        return Diagnostic { cause: .Some(cause), ..d }
+    }
+    d
 }
 
 pub enum RunError {

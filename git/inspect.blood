@@ -1,7 +1,7 @@
 namespace muster.git
 
-priv fn invalid_git(detail: str) -> muster.Diagnostic {
-    muster.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: detail.clone() }
+priv fn invalid_git(cause: muster.DiagnosticCause) -> muster.Diagnostic {
+    muster.Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(cause) }
 }
 
 priv fn matches_origin(id: muster.identity.RepoId, url: str) -> bool {
@@ -40,10 +40,10 @@ priv fn probe_git(path: str, args: Vec<str>) -> Option<str>
         return .None
     }
     let .Code { code: 0 } = out.status else {
-        fail muster.Diagnostic { tool: .Git, failure: .Terminated(out.status), detail: "git probe failed" }
+        fail muster.Diagnostic { tool: .Git, failure: .Terminated(out.status) }
     }
     let text = std.text.from_utf8(out.stdout) catch {
-        std.Malformed { .. } => fail invalid_git("invalid git text"),
+        std.Malformed { .. } => fail invalid_git(.InvalidUtf8),
     }
     .Some(move text)
 }
@@ -168,7 +168,7 @@ pub fn inspect(id: muster.identity.RepoId, path: str) -> muster.LocalState
     }
     match (try identify_root(id, path, root_id, metadata_id)) {
         .Ok(state) => state,
-        .Err(e) => fail .InspectFailed(move e),
+        .Err(e) => fail .InspectFailed(e),
     }
 }
 
@@ -193,7 +193,7 @@ priv fn observe_checkout(path: str) -> muster.Checkout
     let head: muster.Head = .Detached
     if probe_git(path, ["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])? is .Some(raw) {
         if !raw.starts_with("refs/heads/") || !raw.ends_with("\n") || raw.len() <= 12 {
-            fail invalid_git("invalid symbolic HEAD")
+            fail invalid_git(.InvalidSymbolicHead)
         }
         let name = raw[11..raw.len() - 1].clone()
         let found = probe_git(path, ["show-ref", "--verify", "--quiet", "refs/heads/$name"])?
@@ -213,6 +213,6 @@ pub fn checkout(repo: LocalClone) -> muster.Checkout
     needs { std.sys.Process } fails { muster.RepoError } {
     match (try observe_checkout(repo.path)) {
         .Ok(state) => state,
-        .Err(e) => fail .InspectFailed(move e),
+        .Err(e) => fail .InspectFailed(e),
     }
 }

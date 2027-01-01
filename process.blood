@@ -37,7 +37,7 @@ pub fn child_args(tool: Tool, args: Vec<str>) -> Vec<str> {
 
 // Arguments, paths and both streams can contain credentials or terminal controls.
 priv fn process_error(tool: Tool, failure: ProcessFailure) -> Diagnostic {
-    Diagnostic { tool, failure, detail: "" }
+    Diagnostic { tool, failure }
 }
 
 priv fn complete_output(tool: Tool, output: std.sys.BytesOutput) fails { Diagnostic } {

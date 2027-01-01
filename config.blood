@@ -67,7 +67,7 @@ priv fn run_config(options: ConfigOptions) -> u8 needs { std.sys.Env, std.sys.Fs
         let .Some(text) = read_config_text(path)? else {
             fail .InvalidOptions("no config file at ~/.config/muster/config.toml; run `muster config --init` to create it")
         }
-        stdout(text)?
+        write_stdout(text)?
     }
     0
 }
@@ -95,5 +95,5 @@ priv fn init_config(path: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails {
         std.sys.IoError { kind: .Exists | .IsDir, .. } => fail .InvalidOptions("config file already exists: $path"),
         std.sys.IoError { .. } => fail .InvalidOptions("could not create $path"),
     }
-    stdout("created $path\n")?
+    write_stdout("created $path\n")?
 }

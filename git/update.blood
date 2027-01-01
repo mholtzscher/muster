@@ -199,7 +199,7 @@ pub fn overwrite_safety(repo: LocalClone, update: muster.UpdatePlan) -> muster.O
         update_probe(repo, update, false)?
     } catch {
         ProbeError.Spawn => fail .InspectFailed(muster.Diagnostic {
-            tool: .Git, failure: .Spawn, detail: "Cannot start Git for overwrite checks",
+            tool: .Git, failure: .Spawn,
         }),
         ProbeError.Blocked(reason) => .Indeterminate(reason),
     }
@@ -246,7 +246,7 @@ priv fn update_write(repo: LocalClone, plan: muster.UpdatePlan) -> () needs { st
     let old = plan.current_commit.value
     let target = plan.target_commit.value
     let _ = muster.checked_text(.Git, ["read-tree", "-m", "-u", old.clone(), target.clone()], repo.path) catch {
-        d => fail muster.Diagnostic { tool: .Git, failure: d.failure, detail: "Checkout may be partially updated; inspect index and worktree. ${d.detail}" }
+        d => fail d.with_cause(.PartialCheckout),
     }
     // Git can emit checkout errors without a failing exit status.
     let checks: Vec<Vec<str>> = [
@@ -255,11 +255,11 @@ priv fn update_write(repo: LocalClone, plan: muster.UpdatePlan) -> () needs { st
     ]
     for args in checks {
         let _ = muster.checked_text(.Git, args, repo.path) catch {
-            d => fail muster.Diagnostic { tool: .Git, failure: d.failure, detail: "Checkout verification failed; inspect index and worktree." }
+            d => fail d.with_cause(.CheckoutVerificationFailed),
         }
     }
     if !update_refs_match(repo, plan) {
-        fail muster.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Refs changed after checkout; inspect index and worktree before retrying." }
+        fail invalid_git(.RefsChangedAfterCheckout)
     }
 }
 
@@ -285,7 +285,7 @@ priv fn update_locked(mut child: std.sys.IoChild, repo: LocalClone, plan: muster
     if (child.try_wait() ?? .Some(.Unknown)).is_some() { return false }
     update_write(repo, plan)?
     if !(update_identity(repo) ?? false) {
-        fail muster.Diagnostic { tool: .Git, failure: .InvalidOutput, detail: "Checkout replaced during update; inspect index and worktree." }
+        fail invalid_git(.CheckoutReplaced)
     }
     true
 }
@@ -299,7 +299,7 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }) catch {
-        std.sys.IoError { .. } => fail muster.Diagnostic { tool: .Git, failure: .Spawn, detail: "Cannot start Git ref transaction." }
+        std.sys.IoError { .. } => fail muster.Diagnostic { tool: .Git, failure: .Spawn }
     }
 
     let branch = plan.branch
@@ -311,7 +311,8 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
         // is a stale plan; a lock failure with unchanged refs is a Git error.
         let status = child.close_exit() ?? .Unknown
         if !refs_still_current(repo, plan)? { return false }
-        fail muster.Diagnostic { tool: .Git, failure: .Terminated(status), detail: "Cannot prepare Git ref transaction; checkout unchanged." }
+        let failure: muster.ProcessFailure = if status is .Code { code: 0 } { .InvalidOutput } else { .Terminated(status) }
+        fail muster.Diagnostic { tool: .Git, failure, cause: .Some(.RefTransactionPrepareFailed) }
     }
 
     // Always close stdin and reap, even on broken pipes. EOF also aborts
@@ -326,20 +327,19 @@ priv fn update_transaction(repo: LocalClone, plan: muster.UpdatePlan, discard: O
     let status = child.close_exit() ?? .Unknown
     if result is .Err(d) { fail d }
     if !acknowledged || !(status is .Code { code: 0 }) {
-        let detail = if commit { "Checkout updated; cannot confirm ref commit. Inspect HEAD, index and worktree." }
-            else { "Cannot confirm Git transaction abort." }
-        fail muster.Diagnostic { tool: .Git, failure: .Terminated(status), detail }
+        let failure: muster.ProcessFailure = if status is .Code { code: 0 } { .InvalidOutput } else { .Terminated(status) }
+        let cause: muster.DiagnosticCause = if commit { .RefTransactionCommitFailed } else { .RefTransactionAbortFailed }
+        fail muster.Diagnostic { tool: .Git, failure, cause: .Some(cause) }
     }
     commit
 }
 
 priv fn apply_update(repo: LocalClone, plan: muster.UpdatePlan, discard: Option<muster.CommitCount>) -> muster.ApplyResult
     needs { std.sys.Fs, std.sys.Process } fails { muster.RepoError } {
-    if !update_matches(repo, plan, discard)? || !update_refs_match(repo, plan) { return .Blocked(.StalePlan) }
+    if !update_identity(repo)? { return .Blocked(.StalePlan) }
     if std.sys.Fs.exists(std.path.join(repo.path, ".git/refs/heads/${plan.branch}.lock")) ?? true {
         return .Blocked(.StalePlan)
     }
-    if !(overwrite_safety(repo, plan)? is .Safe) { return .Blocked(.StalePlan) }
     let committed = update_transaction(repo, plan, discard) catch {
         d => if discard.is_none() { fail .FastForwardFailed(d) } else { fail .ResetFailed(d) }
     }

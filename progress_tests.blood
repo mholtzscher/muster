@@ -109,14 +109,8 @@ test "discovery shows the login and ages from three seconds within the terminal 
     }
 }
 
-priv layer FixedTerminal: std.sys.Tty {
-    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
-        std.sys.Winsize { rows: 24, cols: 80, x_pixels: 0, y_pixels: 0 }
-    }
-    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.EPIPE, "<tty>")
-    }
-    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
+priv layer FixedTerminal: Terminal {
+    fn columns() -> u64 { 80 }
 }
 
 test "only a measured shrink that wraps the progress line clears its suffix" {
@@ -141,7 +135,7 @@ test "discovery progress requires an enabled terminal and a valid login" {
 
 test "discovery clears its line before returning an error, cyan only when colored" {
     for color in [false, true] {
-        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed, std.os.Libc } {
+        provide { std.sys.Stdio.Capture, FixedTerminal, std.sys.Clock.Fixed } {
             let phase = Progress.Discovering { login: "owner", start_ns: std.sys.Clock.now() }
             let display = start_progress(phase, color)?
             let visible_width = display.width

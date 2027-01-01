@@ -159,7 +159,9 @@ test "late branch lock prevents checkout and index changes" {
         assert fast_forward(repo, plan)? is .Blocked(.StalePlan)
         assert !std.sys.Fs.exists(tmp.join("leaf")?)?
         // Exercise the writer directly to simulate a lock taken after validation.
-        assert (try update_transaction(repo, plan, .None)).is_err()
+        assert (try update_transaction(repo, plan, .None)) is .Err(muster.Diagnostic {
+            tool: .Git, failure: .Terminated(_), cause: .Some(.RefTransactionPrepareFailed),
+        })
         assert update_git(repo.path, ["rev-parse", "HEAD"])? == plan.current_commit.value
         assert update_git(repo.path, ["write-tree"])? == update_git(repo.path, ["rev-parse", "HEAD^{tree}"])?
         assert !std.sys.Fs.exists(tmp.join("leaf")?)?

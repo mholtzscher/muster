@@ -6,20 +6,18 @@ priv fn github_fixture() -> str {
 
 test "github account lookup only suggests login for gh exit 4" {
     let auth = github_account_error(Diagnostic {
-        tool: .Gh, failure: .Terminated(.Code { code: 4 }), detail: "authentication required",
+        tool: .Gh, failure: .Terminated(.Code { code: 4 }),
     })
     assert auth is .AuthenticationFailed(_)
     let network = github_account_error(Diagnostic {
-        tool: .Gh, failure: .Terminated(.Code { code: 1 }), detail: "connection refused",
+        tool: .Gh, failure: .Terminated(.Code { code: 1 }),
     })
     let .DiscoveryFailed(d) = network else {
         assert false
         return
     }
-    assert d.tool is .Gh
-    assert d.failure is .Terminated(.Code { code: 1 })
-    assert d.detail == "connection refused"
-    let timeout = github_account_error(Diagnostic { tool: .Gh, failure: .Timeout, detail: "timeout" })
+    assert d == Diagnostic { tool: .Gh, failure: .Terminated(.Code { code: 1 }) }
+    let timeout = github_account_error(Diagnostic { tool: .Gh, failure: .Timeout })
     assert timeout is .DiscoveryFailed(_)
 }
 
@@ -116,4 +114,41 @@ test "github graphql pages retain private and public repos" {
     for bad in ["", "not json\n", "[$public_row]\n[]\n", "[$public_row]\n[{}]\n", "[[$public_row]]\n", "[$internal_row]\n"] {
         assert (try github_inventory(other, bad)).is_err()
     }
+}
+
+priv fn inventory_cause(query: GithubQuery, text: str) -> Option<DiagnosticCause> {
+    let .Err(.DiscoveryFailed(d)) = try github_inventory(query, text) else { return .None }
+    if !(d.tool is .Gh) || !(d.failure is .InvalidOutput) { return .None }
+    d.cause
+}
+
+test "github protocol and inventory preserve distinct diagnostic causes" {
+    let .Err(.DiscoveryFailed(proto_err)) = try github_protocol("git") else {
+        assert false
+        return
+    }
+    assert proto_err == Diagnostic { tool: .Gh, failure: .InvalidOutput, cause: .Some(.InvalidGitProtocol) }
+
+    let rest = github_query(.Org("Alice"), "Bob")
+    let graphql = github_query(.User("Alice"), "Bob")
+    let invalid_owner_query = GithubQuery { owner: "a--b", route: .Rest("/orgs/a--b/repos?type=all") }
+    let row = github_fixture()
+
+    assert inventory_cause(rest, "not json") == .Some(.MalformedPages)
+    assert inventory_cause(graphql, "not json\n") == .Some(.MalformedPages)
+    assert inventory_cause(rest, "[]") == .Some(.MissingPage)
+    assert inventory_cause(graphql, "") == .Some(.MissingPage)
+    assert inventory_cause(rest, "[[$row],[]]") == .Some(.EmptyPage)
+    assert inventory_cause(graphql, "[$row]\n[]\n") == .Some(.EmptyPage)
+    assert inventory_cause(rest, "[[${row.replace("Alice", "Bob")}]]") == .Some(.UnexpectedOwner)
+    assert inventory_cause(rest, "[[${row.replace("public", "unknown")}]]") == .Some(.InvalidVisibility)
+    assert inventory_cause(graphql, "[${row.replace("public", "internal")}]\n") == .Some(.InvalidVisibility)
+    let inconsistent_private = row.replace("\"visibility\":\"public\"", "\"visibility\":\"public\",\"private\":true")
+    assert inventory_cause(rest, "[[$inconsistent_private]]") == .Some(.InconsistentVisibility)
+    assert inventory_cause(invalid_owner_query, "[[${row.replace("Alice", "a--b")}]]") == .Some(.InvalidOwner)
+    assert inventory_cause(rest, "[[${row.replace("Demo", "..")}]]") == .Some(.InvalidRepoName)
+    assert inventory_cause(rest, "[[${row.replace("null", "42")}]]") == .Some(.InvalidDefaultBranch)
+    assert inventory_cause(rest, "[[${row.replace("null", "\"\"")}]]") == .Some(.InvalidDefaultBranch)
+    assert inventory_cause(rest, "[[$row],[${row.replace("Alice", "ALICE").replace("Demo", "Other")}]]") == .Some(.ConflictingEntries)
+    assert inventory_cause(rest, "[[$row],[${row.replace("\"fork\":true", "\"fork\":false")}]]") == .Some(.ConflictingEntries)
 }
