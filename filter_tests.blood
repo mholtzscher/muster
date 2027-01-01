@@ -98,29 +98,33 @@ test "repeated stars do not hang on pathological patterns" {
     assert !matches_zero_alloc(unicode, "café-")
 }
 
+priv fn parse_vis(raw: str) -> Result<VisibilityFilter, cli.ValueError> {
+    try cli.Value.read([raw.clone()])
+}
+
 test "visibility filter parses case-insensitively and rejects unknown values" {
-    assert parse_visibility_filter("all") is .Some(.All)
-    assert parse_visibility_filter("ALL") is .Some(.All)
-    assert parse_visibility_filter("Public") is .Some(.Public)
-    assert parse_visibility_filter("PUBLIC") is .Some(.Public)
-    assert parse_visibility_filter("private") is .Some(.Private)
-    assert parse_visibility_filter("Private") is .Some(.Private)
-    assert parse_visibility_filter("internal") is .Some(.Internal)
-    assert parse_visibility_filter("INTERNAL") is .Some(.Internal)
-    assert parse_visibility_filter("hidden") is .None
-    assert parse_visibility_filter("") is .None
-    assert parse_visibility_filter(" public") is .None
-    assert parse_visibility_filter("public ") is .None
+    assert parse_vis("all") is .Ok(.All)
+    assert parse_vis("ALL") is .Ok(.All)
+    assert parse_vis("Public") is .Ok(.Public)
+    assert parse_vis("PUBLIC") is .Ok(.Public)
+    assert parse_vis("private") is .Ok(.Private)
+    assert parse_vis("Private") is .Ok(.Private)
+    assert parse_vis("internal") is .Ok(.Internal)
+    assert parse_vis("INTERNAL") is .Ok(.Internal)
+    assert parse_vis("hidden").is_err()
+    assert parse_vis("").is_err()
+    assert parse_vis(" public").is_err()
+    assert parse_vis("public ").is_err()
 }
 
 test "visibility filter allows only the selected visibility besides all" {
-    let .Some(all) = parse_visibility_filter("all") else { assert false; return }
+    let all: VisibilityFilter = cli.Value.read(["all"])?
     assert visibility_allows(all, .Public) && visibility_allows(all, .Private) && visibility_allows(all, .Internal)
-    let .Some(public) = parse_visibility_filter("public") else { assert false; return }
+    let public: VisibilityFilter = cli.Value.read(["public"])?
     assert visibility_allows(public, .Public) && !visibility_allows(public, .Private) && !visibility_allows(public, .Internal)
-    let .Some(private) = parse_visibility_filter("private") else { assert false; return }
+    let private: VisibilityFilter = cli.Value.read(["private"])?
     assert !visibility_allows(private, .Public) && visibility_allows(private, .Private) && !visibility_allows(private, .Internal)
-    let .Some(internal) = parse_visibility_filter("internal") else { assert false; return }
+    let internal: VisibilityFilter = cli.Value.read(["internal"])?
     assert !visibility_allows(internal, .Public) && !visibility_allows(internal, .Private) && visibility_allows(internal, .Internal)
 }
 
@@ -153,14 +157,14 @@ test "repo filter honors fork and visibility settings combined" {
     filter.include_forks = false
     assert !filter_matches(filter, sample_repo("fork-docs", false, true, .Public)?)
     assert filter_matches(filter, sample_repo("docs", false, false, .Public)?)
-    let .Some(private_visibility) = parse_visibility_filter("private") else { assert false; return }
+    let private_visibility: VisibilityFilter = cli.Value.read(["private"])?
     filter.visibility = private_visibility
     assert !filter_matches(filter, sample_repo("docs", false, false, .Public)?)
     assert filter_matches(filter, sample_repo("secret-docs", false, false, .Private)?)
     assert !filter_matches(filter, sample_repo("corp-docs", false, false, .Internal)?)
     filter.include_archived = true
     assert filter_matches(filter, sample_repo("old-secret", true, false, .Private)?)
-    let .Some(internal_visibility) = parse_visibility_filter("internal") else { assert false; return }
+    let internal_visibility: VisibilityFilter = cli.Value.read(["internal"])?
     filter.visibility = internal_visibility
     assert filter_matches(filter, sample_repo("corp-docs", false, false, .Internal)?)
     assert !filter_matches(filter, sample_repo("secret-docs", false, false, .Private)?)

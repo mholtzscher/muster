@@ -73,16 +73,15 @@ priv fn bare_parse_error() -> str needs { std.sys.Env, std.sys.Fs } fails { RunE
     }
 }
 
-test "TOML cannot supply a login or select a safety mode" {
+test "unknown and disallowed top-level TOML keys fail loudly" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
-        for key in ["clone_only", "force_update"] {
-            std.sys.write_text("/home/test/.config/muster/config.toml",
-                "login = 'other'\n$key = true\nworkers = 6")?
+        let path = "/home/test/.config/muster/config.toml"
+        for key in ["login", "clone_only", "force_update", "dry_run", "json", "includ_archived"] {
+            std.sys.write_text(path, "$key = true\nworkers = 6")?
             assert parse_error(["org"])? == "usage"
-            let opts = parse(argv(["org", "owner"]))?
-            assert opts.target is .Org("owner") && opts.mode is .Sync && opts.workers == 6
+            assert parse_error(["org", "owner"])? == "unknown key $key in config.toml"
         }
     }
 }
@@ -116,7 +115,12 @@ test "invalid winners and malformed files fail before sync" {
         assert parse_error(["org", "a"])? == "verbose must be a boolean in config.toml"
         assert parse(argv(["user", "a", "--verbose"]))?.workers == 2
         std.sys.write_text(path, "workers = [")?
-        assert parse_error(["user", "a", "--workers", "1"])? == "invalid TOML in ~/.config/muster/config.toml"
+        let bad_toml = parse_error(["user", "a", "--workers", "1"])?
+        assert bad_toml.starts_with("invalid TOML in /home/test/.config/muster/config.toml at 1:12:")
+        std.sys.write_text(path, "workers = 4\nbroken\n")?
+        let missing_eq = parse_error(["user", "a"])?
+        assert missing_eq == "invalid TOML in /home/test/.config/muster/config.toml at 2:7: expected '=' after a key"
+        assert render_run_error(.InvalidOptions(missing_eq)).contains("at 2:7: expected '=' after a key")
         assert parse_error(["org", "--help"])? == "help"
         assert parse_error(["--version"])? == "help"
     }
@@ -595,16 +599,17 @@ test "non-UTF-8 MUSTER_DIR, MUSTER_WORKERS and MUSTER_VERBOSE fail when winning"
     }
 }
 
-test "target tables cannot supply dir, workers or verbose" {
+test "unknown and disallowed target-table TOML keys fail loudly" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Fs.make_dir_all("/home/test/.config/muster")?
-        std.sys.write_text("/home/test/.config/muster/config.toml",
-            "[org.acme]\ndir = 'org-dir'\nworkers = 3\nverbose = true\n[user.acme]\ndir = 42\nworkers = 'bad'\nverbose = 'bad'")?
-        let org = parse(argv(["org", "acme"]))?
-        assert org.directory == "." && org.workers == 8 && !org.verbose
-        let user = parse(argv(["user", "acme"]))?
-        assert user.directory == "." && user.workers == 8 && !user.verbose
+        let path = "/home/test/.config/muster/config.toml"
+        for key in ["dir", "workers", "verbose", "color", "force_update", "clone_only", "includ_archived"] {
+            std.sys.write_text(path, "[org.acme]\n$key = true")?
+            assert parse_error(["org", "acme"])? == "unknown key org.acme.$key in config.toml"
+            std.sys.write_text(path, "[user.acme]\n$key = 'x'")?
+            assert parse_error(["user", "acme"])? == "unknown key user.acme.$key in config.toml"
+        }
     }
 }
 
@@ -620,7 +625,7 @@ test "config workers zero, empty HOME, invalid UTF-8 config and CLI-first usage 
         std.sys.write_text(path, "workers = [")?
         assert parse_error(["user", "a", "--workers", "bad"])? == "usage"
         std.sys.Fs.write_atomic(path, [255])?
-        assert parse_error(["user", "a"])? == "invalid UTF-8 in ~/.config/muster/config.toml"
+        assert parse_error(["user", "a"])? == "invalid UTF-8 in /home/test/.config/muster/config.toml"
         std.sys.Env.Test.set("HOME", "")
         let defaults = parse(argv(["user", "a"]))?
         assert defaults.directory == "." && defaults.workers == 8 && !defaults.verbose
@@ -723,5 +728,106 @@ test "parse_bool accepts case-insensitive true false yes no 1 0 without trimming
     }
     for invalid in ["", "on", "off", "t", "f", "2", " true", "true ", " false "] {
         assert parse_bool(invalid) is .None
+    }
+}
+
+priv fn config_cmd_output(options: ConfigOptions) -> Result<str, str>
+    needs { std.sys.Env, std.sys.Fs } {
+    provide { std.sys.Stdio.Capture } {
+        match (try run_config(options)) {
+            .Ok(_) => .Ok(std.sys.Stdio.Capture.stdout_text() ?? ""),
+            .Err(.InvalidOptions(msg)) => .Err(msg),
+            .Err(_) => .Err("unexpected error"),
+        }
+    }
+}
+
+test "XDG_CONFIG_HOME, MUSTER_CONFIG, --config, config --path and config --check work consistently" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        assert config_cmd_output(ConfigOptions { path: true }) ==
+            .Ok("/home/test/.config/muster/config.toml\n")
+
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg/conf")
+        assert config_cmd_output(ConfigOptions { path: true }) ==
+            .Ok("/xdg/conf/muster/config.toml\n")
+        assert config_cmd_output(ConfigOptions { init: true }) ==
+            .Ok("created /xdg/conf/muster/config.toml\n")
+        assert config_cmd_output(ConfigOptions { check: true }) ==
+            .Ok("/xdg/conf/muster/config.toml is valid\n")
+        std.sys.write_text("/xdg/conf/muster/config.toml", "dir = 'from-xdg'\n[org.acme]\n")?
+        assert parse(argv(["org", "acme"]))?.directory == "from-xdg"
+        assert parse_bare(RootOptions {})?[0].directory == "from-xdg"
+
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        assert config_cmd_output(ConfigOptions { path: true }) ==
+            .Ok("/home/test/.config/muster/config.toml\n")
+
+        std.sys.Env.Test.set("MUSTER_CONFIG", "/custom/env.toml")
+        assert config_cmd_output(ConfigOptions { path: true }) == .Ok("/custom/env.toml\n")
+        assert parse_error(["org", "acme"])? == "no config file at /custom/env.toml"
+        assert config_cmd_output(ConfigOptions { init: true }) == .Ok("created /custom/env.toml\n")
+        std.sys.write_text("/custom/env.toml", "dir = 'from-env-cfg'\n[org.acme]\n")?
+        assert parse(argv(["org", "acme"]))?.directory == "from-env-cfg"
+        assert parse_bare(RootOptions {})?[0].directory == "from-env-cfg"
+
+        assert config_cmd_output(ConfigOptions { path: true, config: .Some("/cli/cfg.toml") }) ==
+            .Ok("/cli/cfg.toml\n")
+        assert parse_error(["org", "acme", "-c", "/cli/cfg.toml"])? == "no config file at /cli/cfg.toml"
+        assert config_cmd_output(ConfigOptions { init: true, config: .Some("/cli/cfg.toml") }) ==
+            .Ok("created /cli/cfg.toml\n")
+        std.sys.write_text("/cli/cfg.toml", "dir = 'from-cli-cfg'\n[user.octo]\n")?
+        assert parse(argv(["user", "octo", "-c", "/cli/cfg.toml"]))?.directory == "from-cli-cfg"
+        let bare_cli = parse_bare(RootOptions { config: .Some("/cli/cfg.toml") })?
+        assert bare_cli.len() == 1 && bare_cli[0].directory == "from-cli-cfg"
+
+        // config --check validates config.toml directly even if MUSTER_* env vars are set.
+        std.sys.Env.Test.set("MUSTER_WORKERS", "4")
+        std.sys.write_text("/cli/cfg.toml", "workers = 0\n")?
+        assert config_cmd_output(ConfigOptions { check: true, config: .Some("/cli/cfg.toml") }) ==
+            .Err("workers must be positive")
+        std.sys.write_text("/cli/cfg.toml", "[org.acme]\ntypo_key = true\n")?
+        assert config_cmd_output(ConfigOptions { check: true, config: .Some("/cli/cfg.toml") }) ==
+            .Err("unknown key org.acme.typo_key in config.toml")
+    }
+}
+
+test "color precedence and bare runtime flags resolve across configured targets" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Fs.make_dir_all("/home/test/.config/muster")?
+        let path = "/home/test/.config/muster/config.toml"
+        std.sys.write_text(path,
+            "dir = 'cfg'\nworkers = 2\ncolor = 'never'\npost_clone = 'echo hi'\n[org.first]\n[user.second]\n")?
+        assert parse(argv(["org", "first"]))?.color is .Never
+        std.sys.Env.Test.set("MUSTER_COLOR", "always")
+        assert parse(argv(["org", "first"]))?.color is .Always
+        assert parse(argv(["org", "first", "--color", "auto"]))?.color is .Auto
+        std.sys.Env.Test.set("MUSTER_COLOR", "rainbow")
+        assert parse_error(["org", "first"])? == "MUSTER_COLOR must be auto, always, or never"
+        std.sys.Env.Test.unset("MUSTER_COLOR")
+        std.sys.write_text(path, "color = 123\n")?
+        assert parse_error(["org", "first"])? == "color must be a string in config.toml"
+        std.sys.write_text(path, "color = 'rainbow'\n")?
+        assert parse_error(["org", "first"])? == "color in config.toml must be auto, always, or never"
+
+        std.sys.write_text(path,
+            "dir = 'cfg'\nworkers = 2\ncolor = 'never'\npost_clone = 'echo hi'\n[org.first]\n[user.second]\n")?
+        let targets = parse_bare(RootOptions {
+            dir: .Some("override"),
+            workers: .Some(5),
+            clone_only: true,
+            dry_run: true,
+            no_hooks: true,
+            verbose: true,
+            color: .Some(.Always),
+            json: true,
+        })?
+        assert targets.len() == 2
+        for t in targets {
+            assert t.directory == "override" && t.workers == 5
+            assert t.mode is .CloneOnly && t.dry_run && t.json && t.verbose
+            assert t.hooks.post_clone is .None && t.color is .Always
+        }
     }
 }

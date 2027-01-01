@@ -3,6 +3,11 @@ namespace muster
 priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
     std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks } fails { RunError } {
     let report = sync(options)?
+    if options.json {
+        let payload = std.json.encode(build_json_report(options, report))
+        write_stdout("$payload\n")?
+        return exit_status(report)
+    }
     let summary = if progress_enabled() {
         summary_at_width(report, effective_columns())
     } else {
@@ -10,6 +15,37 @@ priv fn sync_and_report(options: Options) -> u8 needs { std.sys.Fs, std.sys.Proc
     }
     write_stdout("$summary\n")?
     exit_status(report)
+}
+
+priv fn run_bare_json(move targets: Vec<Options>, dry_run: bool) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
+        std.sys.Clock, Terminal, std.tasks.Tasks }
+    fails { RunError } {
+    let status: u8 = 0
+    let reports: Vec<JsonReport> = []
+    for options in move targets {
+        match (try sync(options)) {
+            .Ok(report) => {
+                let code = exit_status(report)
+                if code > status { status = code }
+                reports.push(build_json_report(options, report))
+            },
+            .Err(err) => {
+                if err is .OutputFailed(_) { fail err }
+                let text = "${options.target.login()}: ${render_run_error(err)}\n"
+                write_stderr(text)?
+                status = 2
+                reports.push(build_json_error_report(options, err))
+            },
+        }
+    }
+    let payload = std.json.encode(JsonBareReport {
+        dry_run,
+        ok: status == 0,
+        targets: move reports,
+    })
+    write_stdout("$payload\n")?
+    status
 }
 
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
@@ -29,7 +65,10 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
     }
     match move parsed {
         .Sync(options) => sync_and_report(options)?,
-        .Bare(targets) => {
+        .Bare { targets, json, dry_run } => {
+            if json {
+                return run_bare_json(move targets, dry_run)?
+            }
             let status: u8 = 0
             let first = true
             for options in move targets {
@@ -48,6 +87,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.
             status
         },
         .Config(options) => run_config(options)?,
+        .Completions(shell) => run_completions(shell)?,
     }
 }
 

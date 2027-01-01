@@ -1,7 +1,16 @@
 namespace muster
 
-@derive(Copy, std.Eq)
-priv enum VisibilityFilter { All, Public, Private, Internal }
+@derive(Copy, std.Eq, cli.Value)
+priv enum VisibilityFilter {
+    @cli.Value(case_insensitive: true)
+    All,
+    @cli.Value(case_insensitive: true)
+    Public,
+    @cli.Value(case_insensitive: true)
+    Private,
+    @cli.Value(case_insensitive: true)
+    Internal,
+}
 
 @derive(Copy, std.Eq)
 priv enum PatternError { Empty, Invalid }
@@ -74,14 +83,6 @@ priv fn glob_matches(pattern: view GlobPattern, name: view str) -> bool {
     }
     while pattern_index < pattern_len && pattern.chars[pattern_index] == '*' { pattern_index += 1 }
     pattern_index == pattern_len
-}
-
-priv fn parse_visibility_filter(raw: view str) -> Option<VisibilityFilter> {
-    if raw.eq_ignore_ascii_case("all") { return .Some(.All) }
-    if raw.eq_ignore_ascii_case("public") { return .Some(.Public) }
-    if raw.eq_ignore_ascii_case("private") { return .Some(.Private) }
-    if raw.eq_ignore_ascii_case("internal") { return .Some(.Internal) }
-    .None
 }
 
 priv fn visibility_allows(filter: VisibilityFilter, visibility: Visibility) -> bool {

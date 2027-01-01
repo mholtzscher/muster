@@ -8,12 +8,37 @@ priv fn owner_path(directory: str, id: muster.identity.RepoId) -> str {
     std.path.join(directory, id.owner().to_owned())
 }
 
-pub fn prepare_root(directory: str, repositories: Vec<muster.Repository>) -> ()
+pub fn prepare_root(directory: str, repositories: Vec<muster.Repository>, dry_run: bool = false) -> ()
     needs { std.sys.Fs } fails { muster.RunError } {
     let .Some(repo) = repositories.get_view(0) else { return }
     if directory.is_empty() { fail .InvalidDestination(directory.clone()) }
     let parent = owner_path(directory, repo.id)
-    if !(safe_directory(parent, true) ?? false) { fail .InvalidDestination(parent) }
+    let ok = if dry_run {
+        safe_planned_directory(parent) ?? false
+    } else {
+        safe_directory(parent, true) ?? false
+    }
+    if !ok { fail .InvalidDestination(parent) }
+}
+
+priv fn safe_planned_directory(path: str) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || path.contains("\0") { return false }
+    let parts = path.split("/")
+    for part in parts {
+        if part == ".." || part.eq_ignore_ascii_case(".git") { return false }
+    }
+    let prefix = if path.starts_with("/") { "/" } else { "." }
+    for part in parts {
+        if part.is_empty() || part == "." { continue }
+        prefix = std.path.join(prefix, part)
+        match (try std.sys.Fs.lstat(prefix)) {
+            .Ok(info) => if info.kind != .Dir { return false },
+            .Err(e) if e.kind == .NotFound => return true,
+            .Err(e) => fail e,
+        }
+    }
+    true
 }
 
 priv fn safe_directory(path: str, create: bool) -> bool

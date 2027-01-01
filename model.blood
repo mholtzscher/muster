@@ -22,6 +22,42 @@ priv fn target_section(target: Target) -> str {
 @derive(Copy, std.Eq)
 priv enum Mode { Sync, CloneOnly, ForceUpdate }
 
+@derive(Copy, std.Eq, cli.Value)
+priv enum ColorChoice {
+    @cli.Value(case_insensitive: true)
+    Auto,
+    @cli.Value(case_insensitive: true)
+    Always,
+    @cli.Value(case_insensitive: true)
+    Never,
+}
+
+pub fn ColorChoice.mode(choice: ColorChoice) -> std.sys.ColorMode {
+    match choice {
+        .Auto => .Auto,
+        .Always => .Always,
+        .Never => .Never,
+    }
+}
+
+@derive(Copy, std.Eq, cli.Value)
+priv enum CompletionShell {
+    @cli.Value(case_insensitive: true)
+    Bash,
+    @cli.Value(case_insensitive: true)
+    Zsh,
+    @cli.Value(case_insensitive: true)
+    Fish,
+}
+
+pub fn CompletionShell.to_cli_shell(shell: CompletionShell) -> cli.Shell {
+    match shell {
+        .Bash => .Bash,
+        .Zsh => .Zsh,
+        .Fish => .Fish,
+    }
+}
+
 @derive(Copy, std.Eq)
 pub enum Protocol { Ssh, Https }
 
@@ -33,6 +69,9 @@ priv struct Options {
     priv workers: WorkerCount,
     priv verbose: bool,
     priv hooks: Hooks,
+    priv color: std.sys.ColorMode = .Auto,
+    priv dry_run: bool = false,
+    priv json: bool = false,
 }
 
 @derive(Copy, std.Eq)
@@ -309,6 +348,9 @@ priv enum Outcome {
     Cloned(HookStatus),
     FastForwarded { commits: CommitCount, hook: HookStatus },
     Reset(HookStatus),
+    WouldClone,
+    WouldFastForward { commits: CommitCount },
+    WouldReset { commits_to_discard: CommitCount },
     Skipped(SkipReason),
     Blocked(BlockReason),
     Failed(RepoError),
@@ -339,4 +381,5 @@ priv struct Report {
     priv results: Vec<RepoResult>,
     priv filtered: u64,
     priv elapsed_ns: u64,
+    priv owner: str = "",
 }

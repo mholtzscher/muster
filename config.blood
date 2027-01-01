@@ -8,6 +8,8 @@ dir = "."
 # Maximum concurrent repository workers.
 workers = 8
 verbose = false
+# Color output: "auto", "always", or "never".
+color = "auto"
 
 include_archived = false
 include_forks = true
@@ -42,33 +44,65 @@ exclude = []
 
 """
 
-priv fn config_path() -> Option<str> needs { std.sys.Env } {
-    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
-    if home.is_empty() { return .None }
-    .Some(std.path.join(home, ".config/muster/config.toml"))
+priv enum ConfigSource {
+    Explicit(str),
+    Default(Option<str>),
+}
+
+priv fn resolve_config_source(cli_path: Option<str>) -> ConfigSource
+    needs { std.sys.Env } fails { RunError } {
+    if cli_path is .Some(path) {
+        if path.is_empty() { fail .InvalidOptions("config path must not be empty") }
+        return .Explicit(path.clone())
+    }
+    if env_value("MUSTER_CONFIG")? is .Some(path) {
+        if path.is_empty() { fail .InvalidOptions("MUSTER_CONFIG must not be empty") }
+        return .Explicit(move path)
+    }
+    let path: Option<str> = match std.sys.config_dir() {
+        .Some(base) => .Some(std.path.join(base, "muster/config.toml")),
+        .None => .None,
+    }
+    .Default(move path)
+}
+
+priv fn require_config_path(cli_path: Option<str>) -> str
+    needs { std.sys.Env } fails { RunError } {
+    match resolve_config_source(cli_path)? {
+        .Explicit(path) | .Default(.Some(path)) => path,
+        .Default(.None) => fail .InvalidOptions("HOME is not set; cannot locate config.toml"),
+    }
 }
 
 priv fn read_config_text(path: str) -> Option<str> needs { std.sys.Fs } fails { RunError } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind: .NotFound, .. } => return .None,
-        std.sys.IoError { .. } => fail .InvalidOptions("could not read ~/.config/muster/config.toml"),
-        std.Malformed { .. } => fail .InvalidOptions("invalid UTF-8 in ~/.config/muster/config.toml"),
+        std.sys.IoError { .. } => fail .InvalidOptions("could not read $path"),
+        std.Malformed { .. } => fail .InvalidOptions("invalid UTF-8 in $path"),
     }
     .Some(text)
 }
 
 priv fn run_config(options: ConfigOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { RunError } {
-    let .Some(path) = config_path() else {
-        fail .InvalidOptions("HOME is not set; cannot locate ~/.config/muster/config.toml")
+    let path = require_config_path(options.config)?
+    if options.path {
+        write_stdout("$path\n")?
+        return 0
     }
     if options.init {
         init_config(path)?
-    } else {
-        let .Some(text) = read_config_text(path)? else {
-            fail .InvalidOptions("no config file at ~/.config/muster/config.toml; run `muster config --init` to create it")
-        }
-        write_stdout(text)?
+        return 0
     }
+    let .Some(text) = read_config_text(path)? else {
+        fail .InvalidOptions("no config file at $path; run `muster config --init` to create it")
+    }
+    if options.check {
+        let parsed = parse_config_toml(text, path)?
+        check_config_file(parsed)?
+        write_stdout("$path is valid\n")?
+        return 0
+    }
+    write_stdout(text)?
     0
 }
 

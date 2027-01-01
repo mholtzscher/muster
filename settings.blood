@@ -1,40 +1,66 @@
 namespace muster
 
+priv struct LoadedConfig {
+    value: toml.Value,
+    path: Option<str>,
+}
+
 priv fn parse_bare(root: RootOptions) -> Vec<Options> needs { std.sys.Env, std.sys.Fs } fails { RunError } {
-    let file = read_config_file()?
+    let loaded = read_config_file(root.config)?
+    let file = loaded.value
     let resolved: Vec<Options> = []
     for section in ["org", "user"] {
         let entries = section_entries(file, section)?
         for i in 0..entries.len() {
             let login = entries[i].key.clone()
-            if !muster.identity.valid_owner(login) {
-                let kind = if section == "org" { "organization" } else { "user" }
-                fail .InvalidOptions("$login is not a valid GitHub $kind login in config.toml")
-            }
-            if !(entries[i].value is .Table(_)) {
-                fail .InvalidOptions("$section.$login must be a table in config.toml")
-            }
-            // Reject later case-equal keys first: resolving would otherwise stop at an earlier target error.
-            for j in i + 1..entries.len() {
-                if entries[j].key.eq_ignore_ascii_case(login) {
-                    let later = entries[j].key.clone()
-                    fail .InvalidOptions("duplicate $section.$later table in config.toml")
-                }
-            }
+            validate_section_target(section, entries, i)?
             let target: Target = if section == "org" { .Org(login.clone()) } else { .User(login.clone()) }
             let layers = ConfigLayers {
                 section: section.clone(),
                 login: login.clone(),
                 target: .Resolved(.Some(entries[i].value.clone())),
             }
-            resolved.push(resolve_options_with_layers(move target,
-                SyncOptions { login, verbose: root.verbose, no_verbose: root.no_verbose }, file, mut layers)?)
+            resolved.push(resolve_options_with_layers(move target, SyncOptions {
+                login,
+                dir: root.dir.clone(),
+                workers: root.workers,
+                config: root.config.clone(),
+                clone_only: root.clone_only,
+                dry_run: root.dry_run,
+                no_hooks: root.no_hooks,
+                verbose: root.verbose,
+                no_verbose: root.no_verbose,
+                color: root.color,
+                json: root.json,
+            }, file, mut layers)?)
         }
     }
     if resolved.is_empty() {
-        fail .InvalidOptions("add an [org.example] or [user.octocat] table to ~/.config/muster/config.toml to sync configured targets")
+        let display = match loaded.path {
+            .Some(path) => path,
+            .None => "config.toml",
+        }
+        fail .InvalidOptions("add an [org.example] or [user.octocat] table to $display to sync configured targets")
     }
     resolved
+}
+
+priv fn validate_section_target(section: str, entries: Vec<toml.Entry>, i: u64) -> () fails { RunError } {
+    let login = entries[i].key.clone()
+    if !muster.identity.valid_owner(login) {
+        let kind = if section == "org" { "organization" } else { "user" }
+        fail .InvalidOptions("$login is not a valid GitHub $kind login in config.toml")
+    }
+    if !(entries[i].value is .Table(_)) {
+        fail .InvalidOptions("$section.$login must be a table in config.toml")
+    }
+    // Reject later case-equal keys first: resolving would otherwise stop at an earlier target error.
+    for j in i + 1..entries.len() {
+        if entries[j].key.eq_ignore_ascii_case(login) {
+            let later = entries[j].key.clone()
+            fail .InvalidOptions("duplicate $section.$later table in config.toml")
+        }
+    }
 }
 
 priv fn section_entries(file: toml.Value, section: str) -> Vec<toml.Entry> fails { RunError } {
@@ -43,6 +69,81 @@ priv fn section_entries(file: toml.Value, section: str) -> Vec<toml.Entry> fails
         fail .InvalidOptions("$section must be a table in config.toml")
     }
     entries
+}
+
+priv fn is_known_top_key(key: str) -> bool {
+    match key {
+        "dir" | "workers" | "verbose" | "color" |
+        "include_archived" | "include_forks" | "visibility" | "include" | "exclude" |
+        "post_clone" | "post_update" | "org" | "user" => true,
+        _ => false,
+    }
+}
+
+priv fn is_known_target_key(key: str) -> bool {
+    match key {
+        "include_archived" | "include_forks" | "visibility" | "include" | "exclude" |
+        "post_clone" | "post_update" => true,
+        _ => false,
+    }
+}
+
+priv fn validate_config_keys(file: toml.Value) -> () fails { RunError } {
+    let .Table(entries) = file else { return }
+    for entry in entries {
+        if !is_known_top_key(entry.key) {
+            fail .InvalidOptions("unknown key ${visible(entry.key)} in config.toml")
+        }
+        if (entry.key == "org" || entry.key == "user") && entry.value is .Table(targets) {
+            for target_entry in targets {
+                if target_entry.value is .Table(fields) {
+                    for field in fields {
+                        if !is_known_target_key(field.key) {
+                            fail .InvalidOptions(
+                                "unknown key ${entry.key}.${visible(target_entry.key)}.${visible(field.key)} in config.toml")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn check_config_file(file: toml.Value) -> () needs { std.sys.Env } fails { RunError } {
+    let directory = toml_dir(file)?
+    if directory.is_empty() { fail .InvalidOptions("dir must not be empty") }
+    let workers_raw = toml_workers(file)?
+    if WorkerCount.check(workers_raw).is_none() { fail .InvalidOptions("workers must be positive") }
+    let _ = toml_verbose(file)?
+    let _ = toml_color(file)?
+    let top_layers = ConfigLayers {
+        section: "",
+        login: "",
+        target: .Resolved(.None),
+    }
+    check_config_layer(file, mut top_layers)?
+    for section in ["org", "user"] {
+        let entries = section_entries(file, section)?
+        for i in 0..entries.len() {
+            validate_section_target(section, entries, i)?
+            let target_layers = ConfigLayers {
+                section: section.clone(),
+                login: entries[i].key.clone(),
+                target: .Resolved(.Some(entries[i].value.clone())),
+            }
+            check_config_layer(file, mut target_layers)?
+        }
+    }
+}
+
+priv fn check_config_layer(file: toml.Value, mut layers: ConfigLayers) -> () fails { RunError } {
+    let _ = toml_one_hook("post_clone", file, mut layers)?
+    let _ = toml_one_hook("post_update", file, mut layers)?
+    let _ = toml_filter_bool("include_archived", false, file, mut layers)?
+    let _ = toml_filter_bool("include_forks", true, file, mut layers)?
+    let _ = toml_filter_visibility("visibility", file, mut layers)?
+    let _ = toml_filter_list("include", file, mut layers)?
+    let _ = toml_filter_list("exclude", file, mut layers)?
 }
 
 priv fn resolve_options(move target: Target, move flags: SyncOptions,
@@ -59,6 +160,7 @@ priv fn resolve_options_with_layers(move target: Target, move flags: SyncOptions
     let directory = resolve_dir(flags.dir, file)?
     let workers_raw = resolve_workers(flags.workers, file)?
     let verbose = resolve_verbose(resolve_toggle(Toggle { positive: flags.verbose, negative: flags.no_verbose }), file)?
+    let color = resolve_color(flags.color, file)?
     let .Some(workers) = WorkerCount.check(workers_raw) else { fail .InvalidOptions("workers must be positive") }
     if !muster.identity.valid_owner(flags.login) { fail .InvalidOptions("invalid GitHub login") }
     let mode: Mode = if flags.clone_only { .CloneOnly } else if flags.force_update { .ForceUpdate } else { .Sync }
@@ -79,22 +181,43 @@ priv fn resolve_options_with_layers(move target: Target, move flags: SyncOptions
         verbose,
         filter,
         hooks,
+        color,
+        dry_run: flags.dry_run,
+        json: flags.json,
     }
 }
 
-priv fn read_config_file() -> toml.Value needs { std.sys.Env, std.sys.Fs } fails { RunError } {
-    let .Some(path) = config_path() else { return .Table([]) }
-    let .Some(text) = read_config_text(path)? else { return .Table([]) }
-    toml.parse(text) catch {
-        toml.Error { .. } => fail .InvalidOptions("invalid TOML in ~/.config/muster/config.toml"),
+priv fn parse_config_toml(text: str, path: str) -> toml.Value fails { RunError } {
+    let parsed = toml.parse(text) catch {
+        toml.Error { line, col, msg, .. } =>
+            fail .InvalidOptions("invalid TOML in $path at $line:$col: $msg"),
+    }
+    validate_config_keys(parsed)?
+    parsed
+}
+
+priv fn read_config_file(cli_path: Option<str> = .None) -> LoadedConfig
+    needs { std.sys.Env, std.sys.Fs } fails { RunError } {
+    match resolve_config_source(cli_path)? {
+        .Default(.None) => LoadedConfig { value: .Table([]), path: .None },
+        .Default(.Some(path)) => {
+            let .Some(text) = read_config_text(path)? else {
+                return LoadedConfig { value: .Table([]), path: .Some(path) }
+            }
+            let value = parse_config_toml(text, path)?
+            LoadedConfig { value, path: .Some(path) }
+        },
+        .Explicit(path) => {
+            let .Some(text) = read_config_text(path)? else {
+                fail .InvalidOptions("no config file at $path")
+            }
+            let value = parse_config_toml(text, path)?
+            LoadedConfig { value, path: .Some(path) }
+        },
     }
 }
 
-priv fn resolve_dir(cli_value: Option<str>, file: toml.Value) -> str
-    needs { std.sys.Env } fails { RunError } {
-    if cli_value is .Some(v) { return v.clone() }
-    let from_env = env_value("MUSTER_DIR")?
-    if from_env is .Some(v) { return v }
+priv fn toml_dir(file: toml.Value) -> str needs { std.sys.Env } fails { RunError } {
     let .Some(raw) = file.get("dir") else { return "." }
     let .Str(v) = raw else {
         fail .InvalidOptions("dir must be a string in config.toml")
@@ -102,11 +225,27 @@ priv fn resolve_dir(cli_value: Option<str>, file: toml.Value) -> str
     expand_config_dir(v)
 }
 
+priv fn resolve_dir(cli_value: Option<str>, file: toml.Value) -> str
+    needs { std.sys.Env } fails { RunError } {
+    if cli_value is .Some(v) { return v.clone() }
+    let from_env = env_value("MUSTER_DIR")?
+    if from_env is .Some(v) { return v }
+    toml_dir(file)?
+}
+
 priv fn expand_config_dir(value: str) -> str needs { std.sys.Env } {
     if value != "~" && !value.starts_with("~/") { return value.clone() }
-    let .Some(home) = std.sys.Env.var("HOME") else { return value.clone() }
-    if home.is_empty() { return value.clone() }
+    let .Some(home) = std.sys.home_dir() else { return value.clone() }
     "$home${value[1..value.len()]}"
+}
+
+priv fn toml_workers(file: toml.Value) -> u64 fails { RunError } {
+    let .Some(raw) = file.get("workers") else { return 8 }
+    let .Int(v) = raw else {
+        fail .InvalidOptions("workers must be an integer in config.toml")
+    }
+    if v < 0 { fail .InvalidOptions("workers must be positive") }
+    v.to_u64()
 }
 
 priv fn resolve_workers(cli_value: Option<u64>, file: toml.Value) -> u64
@@ -119,12 +258,15 @@ priv fn resolve_workers(cli_value: Option<u64>, file: toml.Value) -> u64
                 fail .InvalidOptions("workers must be a positive integer"),
         }
     }
-    let .Some(raw) = file.get("workers") else { return 8 }
-    let .Int(v) = raw else {
-        fail .InvalidOptions("workers must be an integer in config.toml")
+    toml_workers(file)?
+}
+
+priv fn toml_verbose(file: toml.Value) -> bool fails { RunError } {
+    let .Some(raw) = file.get("verbose") else { return false }
+    let .Bool(v) = raw else {
+        fail .InvalidOptions("verbose must be a boolean in config.toml")
     }
-    if v < 0 { fail .InvalidOptions("workers must be positive") }
-    v.to_u64()
+    v
 }
 
 priv fn resolve_verbose(cli_value: Option<bool>, file: toml.Value) -> bool
@@ -132,11 +274,32 @@ priv fn resolve_verbose(cli_value: Option<bool>, file: toml.Value) -> bool
     if cli_value is .Some(v) { return v }
     let from_env = env_bool("MUSTER_VERBOSE")?
     if from_env is .Some(v) { return v }
-    let .Some(raw) = file.get("verbose") else { return false }
-    let .Bool(v) = raw else {
-        fail .InvalidOptions("verbose must be a boolean in config.toml")
+    toml_verbose(file)?
+}
+
+priv fn parse_color_choice(raw: str, label: str) -> std.sys.ColorMode fails { RunError } {
+    let choice: ColorChoice = cli.Value.read([raw.clone()]) catch {
+        cli.ValueError { .. } => fail .InvalidOptions("$label must be auto, always, or never"),
     }
-    v
+    choice.mode()
+}
+
+priv fn toml_color(file: toml.Value) -> std.sys.ColorMode fails { RunError } {
+    let .Some(raw) = file.get("color") else { return .Auto }
+    let .Str(v) = raw else {
+        fail .InvalidOptions("color must be a string in config.toml")
+    }
+    parse_color_choice(v, "color in config.toml")?
+}
+
+priv fn resolve_color(cli_value: Option<ColorChoice>, file: toml.Value) -> std.sys.ColorMode
+    needs { std.sys.Env } fails { RunError } {
+    if cli_value is .Some(choice) { return choice.mode() }
+    let from_env = env_value("MUSTER_COLOR")?
+    if from_env is .Some(v) {
+        return parse_color_choice(v, "MUSTER_COLOR")?
+    }
+    toml_color(file)?
 }
 
 priv fn hook_or_none(value: view str) -> Option<str> {
@@ -225,17 +388,21 @@ priv fn env_bool(name: str) -> Option<bool> needs { std.sys.Env } fails { RunErr
     }
 }
 
-priv fn resolve_one_hook(cli_value: Option<str>, env_name: str, key: str,
-    file: toml.Value, mut layers: ConfigLayers) -> Option<str> needs { std.sys.Env } fails { RunError } {
-    if cli_value is .Some(v) { return hook_or_none(v) }
-    let from_env = env_value(env_name)?
-    if from_env is .Some(v) { return hook_or_none(v) }
+priv fn toml_one_hook(key: str, file: toml.Value, mut layers: ConfigLayers) -> Option<str> fails { RunError } {
     let .Some(hit) = layers.lookup(file, key)? else { return .None }
     let label = hit.label.clone()
     let .Str(v) = hit.value else {
         fail .InvalidOptions("$label must be a string in config.toml")
     }
     hook_or_none(v)
+}
+
+priv fn resolve_one_hook(cli_value: Option<str>, env_name: str, key: str,
+    file: toml.Value, mut layers: ConfigLayers) -> Option<str> needs { std.sys.Env } fails { RunError } {
+    if cli_value is .Some(v) { return hook_or_none(v) }
+    let from_env = env_value(env_name)?
+    if from_env is .Some(v) { return hook_or_none(v) }
+    toml_one_hook(key, file, mut layers)?
 }
 
 priv fn resolve_hooks(post_clone_cli: Option<str>, post_update_cli: Option<str>, no_hooks: bool,
@@ -249,7 +416,7 @@ priv fn resolve_hooks(post_clone_cli: Option<str>, post_update_cli: Option<str>,
 priv struct FilterCli {
     include_archived: Option<bool>,
     include_forks: Option<bool>,
-    visibility: Option<str>,
+    visibility: Option<VisibilityFilter>,
     include: Vec<str>,
     exclude: Vec<str>,
 }
@@ -261,10 +428,10 @@ priv struct VisibilitySource {
 
 priv fn parse_visibility(source: VisibilitySource) -> VisibilityFilter fails { RunError } {
     let label = source.label.clone()
-    let .Some(v) = parse_visibility_filter(source.raw) else {
-        fail .InvalidOptions("$label must be all, public, private, or internal")
+    cli.Value.read([source.raw.clone()]) catch {
+        cli.ValueError { .. } =>
+            fail .InvalidOptions("$label must be all, public, private, or internal"),
     }
-    v
 }
 
 priv fn checked_patterns(values: Vec<str>, message: str) -> Vec<GlobPattern> fails { RunError } {
@@ -279,11 +446,7 @@ priv fn checked_patterns(values: Vec<str>, message: str) -> Vec<GlobPattern> fai
     patterns
 }
 
-priv fn resolve_filter_bool(cli_value: Option<bool>, env_name: str, key: str, fallback: bool,
-    file: toml.Value, mut layers: ConfigLayers) -> bool needs { std.sys.Env } fails { RunError } {
-    if cli_value is .Some(v) { return v }
-    let from_env = env_bool(env_name)?
-    if from_env is .Some(v) { return v }
+priv fn toml_filter_bool(key: str, fallback: bool, file: toml.Value, mut layers: ConfigLayers) -> bool fails { RunError } {
     let .Some(hit) = layers.lookup(file, key)? else { return fallback }
     let label = hit.label.clone()
     let .Bool(v) = hit.value else {
@@ -292,15 +455,15 @@ priv fn resolve_filter_bool(cli_value: Option<bool>, env_name: str, key: str, fa
     v
 }
 
-priv fn resolve_filter_visibility(cli_value: Option<str>, env_name: str, key: str,
-    file: toml.Value, mut layers: ConfigLayers) -> VisibilityFilter needs { std.sys.Env } fails { RunError } {
-    if cli_value is .Some(v) {
-        return parse_visibility(VisibilitySource { raw: v.clone(), label: "visibility" })?
-    }
-    let from_env = env_value(env_name)?
-    if from_env is .Some(v) {
-        return parse_visibility(VisibilitySource { raw: v, label: env_name.clone() })?
-    }
+priv fn resolve_filter_bool(cli_value: Option<bool>, env_name: str, key: str, fallback: bool,
+    file: toml.Value, mut layers: ConfigLayers) -> bool needs { std.sys.Env } fails { RunError } {
+    if cli_value is .Some(v) { return v }
+    let from_env = env_bool(env_name)?
+    if from_env is .Some(v) { return v }
+    toml_filter_bool(key, fallback, file, mut layers)?
+}
+
+priv fn toml_filter_visibility(key: str, file: toml.Value, mut layers: ConfigLayers) -> VisibilityFilter fails { RunError } {
     let .Some(hit) = layers.lookup(file, key)? else { return .All }
     let label = hit.label.clone()
     let .Str(v) = hit.value else {
@@ -309,17 +472,17 @@ priv fn resolve_filter_visibility(cli_value: Option<str>, env_name: str, key: st
     parse_visibility(VisibilitySource { raw: v.clone(), label: "$label in config.toml" })?
 }
 
-priv fn resolve_filter_list(cli_values: Vec<str>, env_name: str, key: str,
-    file: toml.Value, mut layers: ConfigLayers) -> Vec<GlobPattern> needs { std.sys.Env } fails { RunError } {
-    if !cli_values.is_empty() {
-        if cli_values.len() == 1 && cli_values[0].is_empty() { return [] }
-        return checked_patterns(cli_values, "$key contains an invalid pattern")?
-    }
+priv fn resolve_filter_visibility(cli_value: Option<VisibilityFilter>, env_name: str, key: str,
+    file: toml.Value, mut layers: ConfigLayers) -> VisibilityFilter needs { std.sys.Env } fails { RunError } {
+    if cli_value is .Some(v) { return v }
     let from_env = env_value(env_name)?
     if from_env is .Some(v) {
-        if v.is_empty() { return [] }
-        return checked_patterns(v.split(","), "$env_name contains an invalid pattern")?
+        return parse_visibility(VisibilitySource { raw: v, label: env_name.clone() })?
     }
+    toml_filter_visibility(key, file, mut layers)?
+}
+
+priv fn toml_filter_list(key: str, file: toml.Value, mut layers: ConfigLayers) -> Vec<GlobPattern> fails { RunError } {
     let .Some(hit) = layers.lookup(file, key)? else { return [] }
     let ConfigHit { label, value } = move hit
     let .Array(items) = move value else {
@@ -333,6 +496,20 @@ priv fn resolve_filter_list(cli_values: Vec<str>, env_name: str, key: str,
         values.push(move s)
     }
     checked_patterns(values, "$label in config.toml contains an invalid pattern")?
+}
+
+priv fn resolve_filter_list(cli_values: Vec<str>, env_name: str, key: str,
+    file: toml.Value, mut layers: ConfigLayers) -> Vec<GlobPattern> needs { std.sys.Env } fails { RunError } {
+    if !cli_values.is_empty() {
+        if cli_values.len() == 1 && cli_values[0].is_empty() { return [] }
+        return checked_patterns(cli_values, "$key contains an invalid pattern")?
+    }
+    let from_env = env_value(env_name)?
+    if from_env is .Some(v) {
+        if v.is_empty() { return [] }
+        return checked_patterns(v.split(","), "$env_name contains an invalid pattern")?
+    }
+    toml_filter_list(key, file, mut layers)?
 }
 
 priv fn resolve_filter(cli: FilterCli,

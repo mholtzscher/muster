@@ -110,6 +110,7 @@ test "discovery shows the login and ages from three seconds within the terminal 
 
 priv layer FixedTerminal: Terminal {
     fn columns() -> u64 { 80 }
+    fn color_enabled(mode: std.sys.ColorMode) -> bool { mode is .Always }
 }
 
 test "only a measured shrink that wraps the progress line clears its suffix" {
@@ -154,6 +155,52 @@ test "discovery clears its line before returning an error, cyan only when colore
                 assert output == "\r  ⠋  discovering repositories · owner\r\x1b[2K"
                 assert !output.contains("\x1b[36m")
             }
+        }
+    }
+}
+
+priv layer TtyStdoutCapture: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_s: str) {}
+    fn is_tty(fd: i32) -> bool { fd == 1 }
+}
+
+test "LiveTerminal.color_enabled honors NO_COLOR spec, FORCE_COLOR, and explicit ColorMode" {
+    provide { std.sys.Host, std.os.Libc } {
+        provide { std.sys.Env.Test, TtyStdoutCapture, LiveTerminal } {
+            std.sys.Env.Test.set("TERM", "xterm-256color")
+            assert Terminal.color_enabled(.Auto)
+            assert Terminal.color_enabled(.Always)
+            assert !Terminal.color_enabled(.Never)
+
+            // Empty NO_COLOR="" does NOT disable color per no-color.org.
+            std.sys.Env.Test.set("NO_COLOR", "")
+            assert Terminal.color_enabled(.Auto)
+            // Non-empty NO_COLOR disables Auto, while Always still forces color.
+            std.sys.Env.Test.set("NO_COLOR", "1")
+            assert !Terminal.color_enabled(.Auto)
+            assert Terminal.color_enabled(.Always)
+
+            std.sys.Env.Test.unset("NO_COLOR")
+            std.sys.Env.Test.set("CLICOLOR", "0")
+            assert !Terminal.color_enabled(.Auto)
+            std.sys.Env.Test.unset("CLICOLOR")
+            std.sys.Env.Test.set("TERM", "dumb")
+            assert !Terminal.color_enabled(.Auto)
+            std.sys.Env.Test.set("FORCE_COLOR", "1")
+            assert Terminal.color_enabled(.Auto)
+            assert !Terminal.color_enabled(.Never)
+        }
+        provide { std.sys.Env.Test, std.sys.Stdio.Null, LiveTerminal } {
+            std.sys.Env.Test.set("TERM", "xterm-256color")
+            assert !Terminal.color_enabled(.Auto)
+            assert Terminal.color_enabled(.Always)
+            std.sys.Env.Test.set("FORCE_COLOR", "1")
+            assert Terminal.color_enabled(.Auto)
+            std.sys.Env.Test.set("FORCE_COLOR", "0")
+            assert !Terminal.color_enabled(.Auto)
         }
     }
 }
