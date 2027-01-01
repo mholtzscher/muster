@@ -260,6 +260,13 @@ pub struct Diagnostic {
     pub cause: Option<DiagnosticCause> = .None,
 }
 
+pub fn Diagnostic.with_cause(d: Diagnostic, cause: DiagnosticCause) -> Diagnostic {
+    if !(d.failure is .Spawn) && d.cause is .None {
+        return Diagnostic { cause: .Some(cause), ..d }
+    }
+    d
+}
+
 pub enum RunError {
     InvalidOptions(str),
     MissingTool(Tool),

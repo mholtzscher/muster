@@ -246,7 +246,7 @@ priv fn update_write(repo: LocalClone, plan: muster.UpdatePlan) -> () needs { st
     let old = plan.current_commit.value
     let target = plan.target_commit.value
     let _ = muster.checked_text(.Git, ["read-tree", "-m", "-u", old.clone(), target.clone()], repo.path) catch {
-        d => fail git_cause(d, .PartialCheckout),
+        d => fail d.with_cause(.PartialCheckout),
     }
     // Git can emit checkout errors without a failing exit status.
     let checks: Vec<Vec<str>> = [
@@ -255,7 +255,7 @@ priv fn update_write(repo: LocalClone, plan: muster.UpdatePlan) -> () needs { st
     ]
     for args in checks {
         let _ = muster.checked_text(.Git, args, repo.path) catch {
-            d => fail git_cause(d, .CheckoutVerificationFailed),
+            d => fail d.with_cause(.CheckoutVerificationFailed),
         }
     }
     if !update_refs_match(repo, plan) {

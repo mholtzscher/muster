@@ -4,13 +4,6 @@ priv fn invalid_git(cause: muster.DiagnosticCause) -> muster.Diagnostic {
     muster.Diagnostic { tool: .Git, failure: .InvalidOutput, cause: .Some(cause) }
 }
 
-priv fn git_cause(d: muster.Diagnostic, cause: muster.DiagnosticCause) -> muster.Diagnostic {
-    if !(d.failure is .Spawn) && d.cause is .None {
-        return muster.Diagnostic { tool: d.tool, failure: d.failure, cause: .Some(cause) }
-    }
-    d
-}
-
 priv fn matches_origin(id: muster.identity.RepoId, url: str) -> bool {
     for prefix in ["https://github.com/", "ssh://git@github.com/", "git@github.com:"] {
         if url.len() <= prefix.len() || !url.is_char_boundary(prefix.len()) { continue }

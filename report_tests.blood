@@ -90,6 +90,16 @@ test "diagnostic causes replace generic invalid output and pair with termination
     let prepare_timeout = Diagnostic { tool: .Git, failure: .Timeout, cause: .Some(.RefTransactionPrepareFailed) }
     assert diagnostic(prepare_timeout) == "git: ref transaction prepare failed (timed out)"
 
+    let terminated = Diagnostic { tool: .Git, failure: .Terminated(.Code { code: 1 }) }
+    assert terminated.with_cause(.PartialCheckout) == Diagnostic {
+        tool: .Git,
+        failure: .Terminated(.Code { code: 1 }),
+        cause: .Some(.PartialCheckout),
+    }
+    assert checkout_verify.with_cause(.PartialCheckout) == checkout_verify
+    let spawn = Diagnostic { tool: .Git, failure: .Spawn }
+    assert spawn.with_cause(.InvalidBranch) == spawn
+
     let causes: Vec<DiagnosticCause> = [
         .MalformedAccount, .InvalidActiveLogin, .InvalidGitProtocol, .MalformedPages,
         .MissingPage, .EmptyPage, .UnexpectedOwner, .InvalidVisibility, .InconsistentVisibility,

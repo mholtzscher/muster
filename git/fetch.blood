@@ -26,7 +26,7 @@ priv fn fetch_tip(path: str, branch: str) -> CommitId
         fail invalid_git(.InvalidBranch)
     }
     let _ = muster.checked_text(.Git, ["check-ref-format", source.clone()], path) catch {
-        d => fail git_cause(d, .InvalidBranch),
+        d => fail d.with_cause(.InvalidBranch),
     }
     if probe_git(path, ["symbolic-ref", "--quiet", target.clone()])?.is_some() {
         fail invalid_git(.SymbolicTrackingRef)
