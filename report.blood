@@ -52,6 +52,14 @@ priv fn escaped_field(text: str) -> str {
     escape_display(text, 144)
 }
 
+priv fn visible_option_error(text: str) -> str {
+    if text.contains("@") || text.contains("=") || text.contains("://") ||
+        text.contains("ghp_") || text.contains("github_pat_") {
+        return "[redacted]"
+    }
+    escape_display(text, 512)
+}
+
 priv fn tool_name(tool: Tool) -> str {
     match tool { .Git => "git", .Gh => "gh" }
 }
@@ -118,7 +126,9 @@ priv fn diagnostic(d: Diagnostic) -> str {
 
 priv fn render_run_error(err: RunError) -> str {
     let cause = match err {
-        .InvalidOptions(msg) => "invalid options: ${visible(msg)}",
+        .InvalidOptions(msg) => "invalid options: ${visible_option_error(msg)}",
+        .InvalidConfig { path, line, col, msg } =>
+            "invalid TOML in ${visible(path)} at $line:$col: ${escape_display(msg, 256)}",
         .MissingTool(tool) => "missing ${tool_name(tool)}; install ${tool_name(tool)} and check PATH",
         .AuthenticationFailed(d) => "GitHub authentication required (${diagnostic(d)})\n\n  Run `gh auth login` to authenticate.",
         .DiscoveryFailed(d) => "repository discovery failed (${diagnostic(d)})",
@@ -215,8 +225,11 @@ priv fn blocked_text(reason: BlockReason) -> str {
 priv struct Output {
     interactive: bool,
     color: bool,
+    stderr_color: bool = false,
     usable_columns: u64,
     repo_width: u64,
+    label_width: u64 = 10,
+    quiet: bool = false,
 }
 
 priv fn effective_columns() -> u64 needs { Terminal } {
@@ -240,7 +253,7 @@ priv fn render_header(output: Output, owner: str, repo_summary: str, worker_summ
 }
 
 // Repository IDs are ASCII. Prefer a hyphen when the name spans rows.
-priv fn append_name(mut line: str, name: str, width: u64) -> () {
+priv fn append_name(mut line: str, name: str, width: u64, indent: str) -> () {
     let start: u64 = 0
     while width > 0 && name.len() - start > width {
         let limit = start + width
@@ -248,28 +261,38 @@ priv fn append_name(mut line: str, name: str, width: u64) -> () {
         while end > start && name.byte(end - 1) != 45 { end -= 1 }
         if end <= start + 1 { end = limit }
         line.push(name[start..end])
-        line.push("\n            ")
+        line.push("\n")
+        line.push(indent)
         start = end
     }
     line.push(name[start..])
 }
 
 priv fn result_line(name: str, label: str, code: str, output: Output, detail: str) -> str {
+    let label_col = std.num.max(output.label_width, label.len() + 2)
+    let prefix_width = 2 + label_col
+    let indent = std.text.repeat(" ", prefix_width)
     let line = "  "
     if output.color { line.push("\x1b[${code}m") }
     line.push(label)
     if output.color { line.push("\x1b[0m") }
-    line.push("          "[label.len()..])
+    line.push(std.text.repeat(" ", label_col - label.len()))
     // Permanent names may use the final cell reserved by the progress line.
-    let width = if output.interactive && output.usable_columns > 12 { output.usable_columns + 1 - 12 } else { 0 }
-    append_name(mut line, name, width)
+    let width = if output.interactive && output.usable_columns > prefix_width {
+        output.usable_columns + 1 - prefix_width
+    } else {
+        0
+    }
+    append_name(mut line, name, width, indent)
     if detail.is_empty() { return line }
     if !output.interactive {
         line.push("  ")
-    } else if name.len() + 2 <= output.repo_width && 12 + output.repo_width + std.text.str_width(detail) <= output.usable_columns {
+    } else if name.len() + 2 <= output.repo_width &&
+        prefix_width + output.repo_width + std.text.str_width(detail) <= output.usable_columns {
         line.push(std.text.repeat(" ", output.repo_width - name.len()))
     } else {
-        line.push("\n            ")
+        line.push("\n")
+        line.push(indent)
     }
     line.push(detail)
     line
@@ -311,6 +334,10 @@ priv fn render_result(result: RepoResult, verbose: bool, output: Output) -> Opti
             let detail = hook_failure_text("post-update", err)
             with_hook_tail(result_line(name, "reset", "35", output, detail), err, verbose)
         },
+        .WouldClone => result_line(name, "would clone", "32", output, ""),
+        .WouldFastForward { commits } => result_line(name, "would update", "36", output, commit_text(commits)),
+        .WouldReset { commits_to_discard } =>
+            result_line(name, "would reset", "35", output, commit_text(commits_to_discard, "local")),
         .Blocked(why) => result_line(name, "blocked", "33", output, blocked_text(why)),
         .Failed(err) => result_line(name, "failed", "31", output, failure_text(err)),
         .Skipped(why) => {
@@ -370,6 +397,9 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
     let cloned: u64 = 0
     let updated: u64 = 0
     let reset: u64 = 0
+    let would_clone: u64 = 0
+    let would_update: u64 = 0
+    let would_reset: u64 = 0
     let current: u64 = 0
     let skipped: u64 = 0
     let blocked: u64 = 0
@@ -381,6 +411,9 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
             .Cloned(_) => { cloned += 1 },
             .FastForwarded { .. } => { updated += 1 },
             .Reset(_) => { reset += 1 },
+            .WouldClone => { would_clone += 1 },
+            .WouldFastForward { .. } => { would_update += 1 },
+            .WouldReset { .. } => { would_reset += 1 },
             .Skipped(why) => match why {
                 .UpToDate => { current += 1 },
                 _ => { skipped += 1 },
@@ -399,8 +432,11 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
         count_if_present(mut parts, report.filtered, "filtered")
     } else {
         count_if_present(mut parts, cloned, "cloned")
+        count_if_present(mut parts, would_clone, "would clone")
         count_if_present(mut parts, updated, "updated")
+        count_if_present(mut parts, would_update, "would update")
         count_if_present(mut parts, reset, "reset")
+        count_if_present(mut parts, would_reset, "would reset")
         count_if_present(mut parts, current, "current")
         count_if_present(mut parts, skipped, "skipped")
         count_if_present(mut parts, report.filtered, "filtered")
@@ -411,6 +447,192 @@ priv fn summary_at_width(report: Report, usable_columns: u64) -> str {
     let tenths = (report.elapsed_ns / 1000000 + 50) / 100
     let summary = wrap_summary_parts(parts, usable_columns)
     "$summary\n  Completed in ${tenths / 10}.${tenths % 10}s"
+}
+
+@derive(std.Json, std.Eq)
+priv struct JsonCounts {
+    cloned: u64 = 0,
+    updated: u64 = 0,
+    reset: u64 = 0,
+    would_clone: u64 = 0,
+    would_update: u64 = 0,
+    would_reset: u64 = 0,
+    current: u64 = 0,
+    skipped: u64 = 0,
+    filtered: u64 = 0,
+    blocked: u64 = 0,
+    failed: u64 = 0,
+    hook_failed: u64 = 0,
+}
+
+@derive(std.Json, std.Eq)
+priv struct JsonRepoResult {
+    name: str,
+    owner: str,
+    status: str,
+    @std.Json(omit_empty: true)
+    commits: Option<u64> = .None,
+    @std.Json(omit_empty: true)
+    hook: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    detail: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq)
+priv struct JsonReport {
+    kind: str,
+    target: str,
+    owner: str,
+    directory: str,
+    mode: str,
+    dry_run: bool,
+    discovered: u64,
+    matched: u64,
+    filtered: u64,
+    elapsed_ms: u64,
+    ok: bool,
+    counts: JsonCounts,
+    repositories: Vec<JsonRepoResult>,
+    @std.Json(omit_empty: true)
+    error: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq)
+priv struct JsonBareReport {
+    dry_run: bool,
+    ok: bool,
+    targets: Vec<JsonReport>,
+}
+
+priv fn mode_name(mode: Mode) -> str {
+    match mode {
+        .Sync => "sync",
+        .CloneOnly => "clone_only",
+        .ForceUpdate => "force_update",
+    }
+}
+
+priv fn hook_status_name(hook: HookStatus) -> Option<str> {
+    match hook {
+        .NotRun => .None,
+        .Ok => .Some("ok"),
+        .Failed(_) => .Some("failed"),
+    }
+}
+
+priv fn hook_detail(name: str, hook: HookStatus) -> Option<str> {
+    if hook is .Failed(err) { return .Some(hook_failure_text(name, err)) }
+    .None
+}
+
+priv fn json_repo_result(result: RepoResult) -> JsonRepoResult {
+    let name = result.id.name().to_owned()
+    let owner = result.id.owner().to_owned()
+    match result.outcome {
+        .Cloned(hook) => JsonRepoResult {
+            name,
+            owner,
+            status: "cloned",
+            hook: hook_status_name(hook),
+            detail: hook_detail("post-clone", hook),
+        },
+        .FastForwarded { commits, hook } => {
+            let count: u64 = commits
+            JsonRepoResult {
+                name,
+                owner,
+                status: "updated",
+                commits: .Some(count),
+                hook: hook_status_name(hook),
+                detail: hook_detail("post-update", hook),
+            }
+        },
+        .Reset(hook) => JsonRepoResult {
+            name,
+            owner,
+            status: "reset",
+            hook: hook_status_name(hook),
+            detail: hook_detail("post-update", hook),
+        },
+        .WouldClone => JsonRepoResult { name, owner, status: "would_clone" },
+        .WouldFastForward { commits } => {
+            let count: u64 = commits
+            JsonRepoResult { name, owner, status: "would_update", commits: .Some(count) }
+        },
+        .WouldReset { commits_to_discard } => {
+            let count: u64 = commits_to_discard
+            JsonRepoResult { name, owner, status: "would_reset", commits: .Some(count) }
+        },
+        .Skipped(.UpToDate) => JsonRepoResult { name, owner, status: "current" },
+        .Skipped(.AlreadyCloned) =>
+            JsonRepoResult { name, owner, status: "skipped", detail: .Some("already cloned") },
+        .Skipped(.UnbornBranch) =>
+            JsonRepoResult { name, owner, status: "skipped", detail: .Some("unborn branch") },
+        .Blocked(why) =>
+            JsonRepoResult { name, owner, status: "blocked", detail: .Some(blocked_text(why)) },
+        .Failed(err) =>
+            JsonRepoResult { name, owner, status: "failed", detail: .Some(failure_text(err)) },
+    }
+}
+
+priv fn build_json_report(options: Options, report: Report) -> JsonReport {
+    let counts = JsonCounts { filtered: report.filtered }
+    let repositories: Vec<JsonRepoResult> = []
+    for result in report.results {
+        if outcome_hook_failed(result.outcome) { counts.hook_failed += 1 }
+        match result.outcome {
+            .Cloned(_) => { counts.cloned += 1 },
+            .FastForwarded { .. } => { counts.updated += 1 },
+            .Reset(_) => { counts.reset += 1 },
+            .WouldClone => { counts.would_clone += 1 },
+            .WouldFastForward { .. } => { counts.would_update += 1 },
+            .WouldReset { .. } => { counts.would_reset += 1 },
+            .Skipped(.UpToDate) => { counts.current += 1 },
+            .Skipped(_) => { counts.skipped += 1 },
+            .Blocked(_) => { counts.blocked += 1 },
+            .Failed(_) => { counts.failed += 1 },
+        }
+        repositories.push(json_repo_result(result))
+    }
+    repositories.sort_by_key { entry => entry.name.clone() }
+    let target = target_login(options.target).to_owned()
+    let owner = if report.owner.is_empty() { target.clone() } else { report.owner.clone() }
+    let matched = report.results.len()
+    JsonReport {
+        kind: target_section(options.target),
+        target,
+        owner,
+        directory: options.directory.clone(),
+        mode: mode_name(options.mode),
+        dry_run: options.dry_run,
+        discovered: matched + report.filtered,
+        matched,
+        filtered: report.filtered,
+        elapsed_ms: report.elapsed_ns / 1_000_000,
+        ok: exit_status(report) == 0,
+        counts,
+        repositories,
+    }
+}
+
+priv fn build_json_error_report(options: Options, err: RunError) -> JsonReport {
+    let target = target_login(options.target).to_owned()
+    JsonReport {
+        kind: target_section(options.target),
+        target: target.clone(),
+        owner: target,
+        directory: options.directory.clone(),
+        mode: mode_name(options.mode),
+        dry_run: options.dry_run,
+        discovered: 0,
+        matched: 0,
+        filtered: 0,
+        elapsed_ms: 0,
+        ok: false,
+        counts: JsonCounts {},
+        repositories: [],
+        error: .Some(render_run_error(err)),
+    }
 }
 
 priv fn exit_status(report: Report) -> u8 {

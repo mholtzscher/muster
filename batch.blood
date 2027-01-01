@@ -106,13 +106,16 @@ priv fn receive(mut batch: Batch, channel: std.sync.Channel<WorkerEvent>,
 
 priv fn record(mut batch: Batch, move result: RepoResult, verbose: bool, output: Output)
     needs { std.sys.Stdio, Terminal } fails { RunError } {
-    let current = output
-    if current.interactive { current.usable_columns = effective_columns() }
-    if render_result(result, verbose, current) is .Some(line) {
-        if outcome_is_error(result.outcome) {
-            write_stderr("$line\n")?
-        } else {
-            write_stdout("$line\n")?
+    if !output.quiet {
+        let current = output
+        if current.interactive { current.usable_columns = effective_columns() }
+        if outcome_is_error(result.outcome) { current.color = current.stderr_color }
+        if render_result(result, verbose, current) is .Some(line) {
+            if outcome_is_error(result.outcome) {
+                write_stderr("$line\n")?
+            } else {
+                write_stdout("$line\n")?
+            }
         }
     }
     batch.results.push(move result)
@@ -159,7 +162,9 @@ priv fn apply_resets(mut batch: Batch, options: Options, output: Output)
         list.push("${render_reset(pending.repo.id(), pending.plan)}\n")
     }
     // The complete preview must reach stderr before any reset worker starts.
-    write_reset_list(list)?
+    if !output.quiet {
+        write_reset_list(list)?
+    }
     let resets = std.mem.replace(mut batch.resets, [])
     let items = [Work.Reset(move pending) for pending in move resets]
     // Reset workers send no Started events, so the coordinator never renders

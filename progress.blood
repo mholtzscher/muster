@@ -9,15 +9,22 @@ priv fn show_discovery_progress(progress: bool, login: str) -> bool {
     progress && muster.identity.valid_owner(login)
 }
 
-priv service Terminal { fn columns() -> u64; }
+priv service Terminal {
+    fn columns() -> u64;
+    fn color_enabled(mode: std.sys.ColorMode, fd: i32) -> bool;
+}
 
-priv layer LiveTerminal: Terminal needs { std.sys.Tty, std.os.Libc } {
+priv layer LiveTerminal: Terminal needs { std.sys.Tty, std.sys.Env, std.sys.Stdio, std.os.Libc } {
     fn columns() -> u64 {
         let fd = std.os.from_raw(1)
         let size = try std.sys.Tty.winsize(fd)
         let _ = std.os.into_raw(move fd)
         if size is .Ok(window) { return window.cols.to_u64() }
         0
+    }
+
+    fn color_enabled(mode: std.sys.ColorMode, fd: i32) -> bool {
+        std.sys.ColorMode.is_enabled(mode, fd)
     }
 }
 

@@ -355,3 +355,120 @@ test "terminal summaries wrap at group boundaries while plain summaries stay sin
     assert summary_at_width(report, 40) == "  1 cloned · 1 updated · 1 reset\n  1 current · 2 skipped · 1 blocked\n  1 failed\n  Completed in 8.4s"
     assert summary_at_width(report, 79) == render_summary(report)
 }
+
+test "dry-run outcomes render clear lines and summaries with clean exit status" {
+    let would_clone = sample_named_result("alpha", .WouldClone)?
+    let would_update = sample_named_result("beta", .WouldFastForward { commits: 3 })?
+    let would_reset = sample_named_result("gamma", .WouldReset { commits_to_discard: 1 })?
+    let dry_plain = Output { interactive: false, color: false, usable_columns: 0, repo_width: 11, label_width: 14 }
+    let dry_color = Output { interactive: false, color: true, usable_columns: 0, repo_width: 11, label_width: 14 }
+    assert (render_result(would_clone, false, dry_plain) ?? "") == "  would clone   alpha"
+    assert (render_result(would_clone, false, dry_color) ?? "") == "  \x1b[32mwould clone\x1b[0m   alpha"
+    assert (render_result(would_update, false, dry_plain) ?? "") == "  would update  beta  3 commits"
+    assert (render_result(would_update, false, dry_color) ?? "") == "  \x1b[36mwould update\x1b[0m  beta  3 commits"
+    assert (render_result(would_reset, false, dry_plain) ?? "") == "  would reset   gamma  1 local commit"
+    assert (render_result(would_reset, false, dry_color) ?? "") == "  \x1b[35mwould reset\x1b[0m   gamma  1 local commit"
+    let dry_tty = Output {
+        interactive: true,
+        color: false,
+        stderr_color: false,
+        usable_columns: 79,
+        repo_width: 11,
+        label_width: 14,
+    }
+    assert (render_result(would_update, false, dry_tty) ?? "") ==
+        "  would update  beta       3 commits"
+    assert (render_result(sample_named_result("beta", .Blocked(.DirtyWorkingTree))?, false, dry_tty) ?? "") ==
+        "  blocked       beta       uncommitted changes"
+
+    let clean = Report {
+        results: [would_clone, would_update, would_reset],
+        filtered: 2,
+        elapsed_ns: 100_000_000,
+    }
+    assert exit_status(clean) == 0
+    assert render_summary(clean) ==
+        "  1 would clone · 1 would update · 1 would reset · 2 filtered\n  Completed in 0.1s"
+
+    let with_blocked = Report {
+        results: [sample_named_result("alpha", .WouldClone)?, sample_named_result("beta", .Blocked(.DirtyWorkingTree))?],
+        filtered: 0,
+        elapsed_ns: 0,
+    }
+    assert exit_status(with_blocked) == 1
+}
+
+test "JSON report encodes and decodes single-target and bare multi-target runs deterministically" {
+    let options = Options {
+        target: .Org("team"),
+        directory: "/code",
+        mode: .ForceUpdate,
+        filter: RepoFilter {
+            include: [],
+            exclude: [],
+            include_archived: false,
+            include_forks: true,
+            visibility: .All,
+        },
+        workers: 4,
+        verbose: false,
+        hooks: empty_hooks(),
+        dry_run: true,
+        json: true,
+    }
+    let report = Report {
+        owner: "Team",
+        results: [
+            sample_named_result("zeta", .WouldReset { commits_to_discard: 2 })?,
+            sample_named_result("alpha", .WouldClone)?,
+            sample_named_result("mid", .WouldFastForward { commits: 1 })?,
+            sample_named_result("cur", .Skipped(.UpToDate))?,
+        ],
+        filtered: 1,
+        elapsed_ns: 250_000_000,
+    }
+    let built = build_json_report(options, report)
+    let encoded = std.json.encode(built)
+    let decoded = std.json.decode<JsonReport>(encoded)?
+    assert decoded == built
+    assert decoded.kind == "org" && decoded.target == "team" && decoded.owner == "Team"
+    assert decoded.mode == "force_update" && decoded.dry_run && decoded.ok
+    assert decoded.discovered == 5 && decoded.matched == 4 && decoded.filtered == 1
+    assert decoded.elapsed_ms == 250
+    assert decoded.counts.would_clone == 1 && decoded.counts.would_update == 1 && decoded.counts.would_reset == 1
+    assert decoded.counts.current == 1 && decoded.counts.filtered == 1
+    assert [r.name.clone() for r in decoded.repositories] == ["alpha", "cur", "mid", "zeta"]
+
+    let err_report = build_json_error_report(options, .MissingTool(.Gh))
+    let bare = JsonBareReport {
+        dry_run: true,
+        ok: false,
+        targets: [decoded, err_report],
+    }
+    let bare_json = std.json.encode(bare)
+    let bare_decoded = std.json.decode<JsonBareReport>(bare_json)?
+    assert bare_decoded == bare
+    assert !bare_decoded.ok && bare_decoded.targets.len() == 2
+    assert bare_decoded.targets[1].error == .Some("error: missing gh; install gh and check PATH")
+
+    assert render_run_error(.InvalidOptions("https://secret@example.com")) ==
+        "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidOptions("ghp_secret_token")) ==
+        "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidOptions("TOKEN=secret")) ==
+        "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidOptions("user@host")) ==
+        "error: invalid options: [redacted]"
+    assert render_run_error(.InvalidConfig {
+        path: "/etc/muster.toml",
+        line: 2,
+        col: 7,
+        msg: "expected '=' after a key",
+    }) == "error: invalid TOML in /etc/muster.toml at 2:7: expected '=' after a key"
+    assert render_run_error(.InvalidConfig {
+        path: "/home/user@host/config.toml",
+        line: 1,
+        col: 1,
+        msg: "bad",
+    }) == "error: invalid TOML in [redacted] at 1:1: bad"
+}

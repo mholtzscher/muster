@@ -169,27 +169,43 @@ test "help without tools" {
         for name in ["git", "gh"] {
             let _ = run(home, tool("rm"), ["$home/bin/$name"], "", 0)?
         }
-        for sub in ["", "org", "user", "config"] {
+        for sub in ["", "org", "user", "config", "completions"] {
             let args: Vec<str> = if sub.is_empty() { ["--help"] } else { [sub.clone(), "--help"] }
             let text = words(std.text.lower(invoke(home, args, "", 0)?))
             assert text.split("usage:").len() == 2
-            assert text.contains("usage: muster ")
-            if sub == "config" { assert text.contains("--init") }
+            assert text.contains("usage: muster")
+            if sub.is_empty() {
+                assert !text.split("usage:")[0].contains("--force-update")
+                assert text.contains("examples:")
+                assert text.contains("exit codes:")
+            }
+            if sub == "config" {
+                assert text.contains("--init") && text.contains("--path") && text.contains("--check")
+                assert text.contains("-c, --config")
+            }
+            if sub == "completions" {
+                assert text.contains("bash") && text.contains("zsh") && text.contains("fish")
+            }
             if sub == "org" || sub == "user" {
                 let options = text.replace("<", "").replace(">", "")
-                assert options.contains("--dir path destination root. [default: .]")
-                assert options.contains("--workers n maximum concurrent repository workers. [default: 8]")
-                assert text.contains("--verbose show current and skipped repositories.")
+                assert options.contains("-d, --dir path destination root. [default: .]")
+                assert options.contains("-j, --workers n maximum concurrent repository workers. [default: 8]")
+                assert options.contains("-c, --config path path to config.toml.")
+                assert text.contains("-v, --verbose show current and skipped repositories.")
                 assert text.contains("--include-archived include archived repositories.")
                 assert text.contains("--no-verbose disable verbose output.")
                 assert text.contains("--no-include-archived exclude archived repositories.")
                 assert text.contains("--include-forks include forked repositories")
                 assert text.contains("--no-include-forks exclude forked repositories")
-                assert options.contains("--visibility level filter repositories by visibility (all, public, private, internal)")
+                assert options.contains("--visibility level filter repositories by visibility [default: all]. [possible values: all, public, private, internal]")
                 assert options.contains("--include pattern include repositories matching a glob pattern (repeatable)")
                 assert options.contains("--exclude pattern exclude repositories matching a glob pattern (repeatable)")
+                assert options.contains("--color when when to color output [default: auto]. [possible values: auto, always, never]")
+                assert text.contains("-n, --dry-run")
+                assert text.contains("--json")
+                assert text.contains("filtering:") && text.contains("update mode:") && text.contains("hooks:") && text.contains("output:")
                 assert !text.contains("[default: false]")
-                assert text.contains("--force-update")
+                assert text.contains("-f, --force-update")
                 assert text.contains("local commit")
                 assert text.contains("--post-clone")
                 assert text.contains("--post-update")
@@ -1097,7 +1113,8 @@ test "root rejects sync flags and conflicting verbose flags without side effects
         std.sys.Fs.make_dir_all(config_dir)?
         std.sys.write_text("$config_dir/config.toml", "dir = 'shared'\n\n[org.team]\ninclude = ['docs']\n\n[user.team]\ninclude = ['docs']\n")?
         let cases: Vec<Vec<str>> = [["--verbose", "--no-verbose"], ["--no-verbose", "--verbose"],
-            ["--force-update"], ["--clone-only"], ["--verbose", "--bogus"]]
+            ["--force-update"], ["-f"], ["--include-archived"], ["--post-clone", "echo hi"],
+            ["--verbose", "--bogus"]]
         for args in cases {
             let _ = invoke(home, args, "", 2)?
             assert !std.sys.Fs.exists("$home/calls")?
@@ -1169,6 +1186,294 @@ test "no-arg continues after a hook failure and reports status 1" {
         assert entries("$home/work/Team")? == ["docs"]
         let calls = std.sys.Fs.read_text("$home/calls")?
         assert ordered(calls, "/orgs/team/repos", "/orgs/empty/repos")
+    }
+}
+
+@derive(std.Json)
+priv struct AcceptCounts {
+    cloned: u64 = 0,
+    updated: u64 = 0,
+    reset: u64 = 0,
+    would_clone: u64 = 0,
+    would_update: u64 = 0,
+    would_reset: u64 = 0,
+    current: u64 = 0,
+    skipped: u64 = 0,
+    filtered: u64 = 0,
+    blocked: u64 = 0,
+    failed: u64 = 0,
+    hook_failed: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct AcceptRepo {
+    name: str,
+    owner: str,
+    status: str,
+    commits: Option<u64> = .None,
+    hook: Option<str> = .None,
+    detail: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct AcceptReport {
+    kind: str,
+    target: str,
+    owner: str,
+    directory: str,
+    mode: str,
+    dry_run: bool,
+    discovered: u64,
+    matched: u64,
+    filtered: u64,
+    elapsed_ms: u64,
+    ok: bool,
+    counts: AcceptCounts,
+    repositories: Vec<AcceptRepo>,
+    error: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct AcceptBareReport {
+    dry_run: bool,
+    ok: bool,
+    targets: Vec<AcceptReport>,
+}
+
+test "NO_COLOR spec compliance, FORCE_COLOR, and --color=always|never|auto" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let darwin = run(home, tool("uname"), ["-s"], "", 0)?.trim() == "Darwin"
+
+        // Empty NO_COLOR="" on a TTY does NOT disable color (no-color.org).
+        let tty_empty_args: Vec<str> = if darwin {
+            ["-q", "/dev/null", binary(), "org", "team", "-d", "tty-empty"]
+        } else {
+            ["-qec", "exec \"$$MUSTER_BIN\" org team -d tty-empty", "/dev/null"]
+        }
+        let tty_empty = script_capture(darwin, tty_empty_args, "NO_COLOR=", home)?
+        assert strip_color(tty_empty) != tty_empty
+
+        // Non-empty NO_COLOR=1 disables color in auto mode, while --color=always overrides it.
+        let tty_always_args: Vec<str> = if darwin {
+            ["-q", "/dev/null", binary(), "org", "team", "-d", "tty-always", "--color", "always"]
+        } else {
+            ["-qec", "exec \"$$MUSTER_BIN\" org team -d tty-always --color always", "/dev/null"]
+        }
+        let tty_always = script_capture(darwin, tty_always_args, "NO_COLOR=1", home)?
+        assert strip_color(tty_always) != tty_always
+
+        // --color=never disables color even on a TTY without NO_COLOR.
+        let tty_never_args: Vec<str> = if darwin {
+            ["-q", "/dev/null", binary(), "org", "team", "-d", "tty-never", "--color", "never"]
+        } else {
+            ["-qec", "exec \"$$MUSTER_BIN\" org team -d tty-never --color never", "/dev/null"]
+        }
+        let tty_never = script_capture(darwin, tty_never_args, "", home)?
+        assert strip_color(tty_never) == tty_never
+
+        // On non-TTY pipes, FORCE_COLOR=1 and --color=always emit ANSI color without spinner CRs.
+        let (pipe_force, pipe_force_err) = run_process(
+            home, binary(), ["org", "team", "-d", "pipe-force"], ["FORCE_COLOR=1"], 0)?
+        assert pipe_force_err.is_empty()
+        assert pipe_force.contains("\x1b[32mcloned\x1b[0m")
+        assert !pipe_force.contains("\r")
+
+        let (pipe_never, pipe_never_err) = run_process(
+            home, binary(), ["org", "team", "-d", "pipe-never", "--color", "never"], ["FORCE_COLOR=1"], 0)?
+        assert pipe_never_err.is_empty()
+        assert !pipe_never.contains("\x1b")
+
+        let (pipe_always, pipe_always_err) = run_process(
+            home, binary(), ["org", "team", "-d", "pipe-always", "--color", "always"], ["NO_COLOR=1"], 0)?
+        assert pipe_always_err.is_empty()
+        assert pipe_always.contains("\x1b[32mcloned\x1b[0m")
+        assert !pipe_always.contains("\r")
+    }
+}
+
+test "XDG_CONFIG_HOME, --config, MUSTER_CONFIG, config --path/--check, unknown keys and TOML line:col" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+
+        assert invoke(home, ["config", "--path"], "XDG_CONFIG_HOME=$home/xdg", 0)? ==
+            "$home/xdg/muster/config.toml\n"
+        assert invoke(home, ["config", "--init"], "XDG_CONFIG_HOME=$home/xdg", 0)?.contains(
+            "$home/xdg/muster/config.toml")
+        assert invoke(home, ["config", "--check"], "XDG_CONFIG_HOME=$home/xdg", 0)?.contains(
+            "$home/xdg/muster/config.toml is valid")
+
+        // MUSTER_CONFIG overrides XDG_CONFIG_HOME; --config (-c) overrides MUSTER_CONFIG.
+        let env_cfg = "$home/custom-env.toml"
+        let cli_cfg = "$home/custom-cli.toml"
+        let (path_env, _) = invoke_both(home, ["config", "--path"],
+            ["XDG_CONFIG_HOME=$home/xdg", "MUSTER_CONFIG=$env_cfg"], 0)?
+        assert path_env == "$env_cfg\n"
+        let (path_cli, _) = invoke_both(home, ["config", "--path", "-c", cli_cfg.clone()],
+            ["XDG_CONFIG_HOME=$home/xdg", "MUSTER_CONFIG=$env_cfg"], 0)?
+        assert path_cli == "$cli_cfg\n"
+
+        std.sys.write_text(cli_cfg, "dir = 'from-cli-cfg'\n[org.team]\n")?
+        assert invoke(home, ["config", "--check", "-c", cli_cfg.clone()], "", 0)?.contains("is valid")
+        let _ = invoke(home, ["-c", cli_cfg.clone()], "MUSTER_CONFIG=$env_cfg", 0)?
+        assert entries("$home/work/from-cli-cfg/Team")? == ["docs"]
+
+        // Unknown keys at top level and in target tables fail loudly.
+        let bad_key_cfg = "$home/bad-key.toml"
+        std.sys.write_text(bad_key_cfg, "includ_archived = true\n")?
+        let err_top = invoke(home, ["config", "--check", "-c", bad_key_cfg.clone()], "", 2)?
+        assert err_top.contains("unknown key includ_archived in config.toml")
+        assert invoke(home, ["org", "team", "-c", bad_key_cfg.clone()], "", 2)?.contains(
+            "unknown key includ_archived in config.toml")
+
+        std.sys.write_text(bad_key_cfg, "[org.team]\nforce_update = true\n")?
+        let err_target = invoke(home, ["config", "--check", "-c", bad_key_cfg.clone()], "", 2)?
+        assert err_target.contains("unknown key org.team.force_update in config.toml")
+
+        // Invalid TOML surfaces path and line:col: msg without redaction.
+        let bad_toml_cfg = "$home/broken.toml"
+        std.sys.write_text(bad_toml_cfg, "dir = '.'\nbroken_key\n")?
+        let err_toml = invoke(home, ["config", "--check", "-c", bad_toml_cfg.clone()], "", 2)?
+        assert err_toml.contains("invalid TOML in $bad_toml_cfg at 2:11:")
+        assert err_toml.contains("expected '='")
+    }
+}
+
+test "completions subcommand emits bash, zsh, and fish scripts without tools or valid config" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        std.sys.Fs.make_dir_all("$home/work")?
+        std.sys.Fs.make_dir_all("$home/bin")?
+        std.sys.Fs.make_dir_all("$home/.config/muster")?
+        std.sys.write_text("$home/.config/muster/config.toml", "workers = [")?
+
+        let bash = invoke(home, ["completions", "bash"], "", 0)?
+        assert bash.contains("complete -F") && bash.contains("completions")
+        let zsh = invoke(home, ["completions", "zsh"], "", 0)?
+        assert zsh.starts_with("#compdef muster\n") && zsh.contains("--dry-run") && zsh.contains("--json")
+        let fish = invoke(home, ["completions", "fish"], "", 0)?
+        assert fish.contains("complete -c 'muster'") && fish.contains("force-update")
+        let _ = invoke(home, ["completions", "tcsh"], "", 2)?
+    }
+}
+
+test "dry-run plans clone, fast-forward, reset, and blocked states without disk mutations or hooks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs"])?
+        let hook = "printf ran > $home/dry-hook-ran"
+
+        // 1. Missing destination: does not create <dir>/Team or run post-clone hook.
+        let plan_clone = invoke(home, ["org", "team", "-d", "dry-root", "-n", "--post-clone", hook.clone()], "", 0)?
+        assert words(plan_clone).contains("would clone docs")
+        assert plan_clone.contains("1 would clone")
+        assert !std.sys.Fs.exists("$home/work/dry-root")?
+        assert !std.sys.Fs.exists("$home/dry-hook-ran")?
+
+        // Create real clone, then advance upstream by 1 commit.
+        let _ = invoke(home, ["org", "team", "-d", "live-root"], "", 0)?
+        let repo = "$home/work/live-root/Team/docs"
+        let first_commit = git_head(home, repo)?
+        let second_commit = git_commit(home, "$home/source", "upstream-2")?
+
+        // 2. Behind upstream: fetches to compare, reports would update, leaves HEAD untouched.
+        let plan_update = invoke(home, ["org", "team", "-d", "live-root", "--dry-run", "--post-update", hook.clone()], "", 0)?
+        assert words(plan_update).contains("would update docs 1 commit")
+        assert plan_update.contains("1 would update")
+        assert git_head(home, repo)? == first_commit
+        assert !std.sys.Fs.exists("$home/dry-hook-ran")?
+
+        // 3. Diverged checkout: normal --dry-run blocks (exit 1); -fn plans reset (exit 0) without discarding local commit.
+        let local_commit = git_commit(home, repo, "local-diverged")?
+        let (blocked_out, blocked_err) = invoke_both(
+            home, ["org", "team", "-d", "live-root", "-n", "--post-update", hook.clone()], [], 1)?
+        assert blocked_out.contains("1 blocked")
+        assert words(blocked_err).contains("blocked docs 1 local commit, 1 remote commit")
+        assert git_head(home, repo)? == local_commit
+
+        let plan_reset = invoke(home, ["org", "team", "-d", "live-root", "-fn", "--post-update", hook], "", 0)?
+        assert words(plan_reset).contains("would reset docs 1 local commit")
+        assert plan_reset.contains("1 would reset")
+        assert git_head(home, repo)? == local_commit
+        assert !std.sys.Fs.exists("$home/dry-hook-ran")?
+        assert second_commit != local_commit
+    }
+}
+
+test "JSON output and expanded bare flags work for single-target and multi-target runs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close() ?? ()
+        let home = tmp.path()
+        seed(home, ["docs", "api", "legacy"])?
+
+        // Single-target dry-run JSON.
+        let single_dry = invoke(home, ["org", "team", "-d", "json-dir", "-n", "--json"], "", 0)?
+        let parsed_dry = std.json.decode<AcceptReport>(single_dry)?
+        assert parsed_dry.kind == "org" && parsed_dry.target == "team" && parsed_dry.owner == "Team"
+        assert parsed_dry.dry_run && parsed_dry.ok && parsed_dry.mode == "sync"
+        assert parsed_dry.discovered == 3 && parsed_dry.matched == 2 && parsed_dry.filtered == 1
+        assert parsed_dry.counts.would_clone == 2 && parsed_dry.counts.filtered == 1
+        assert parsed_dry.repositories.len() == 2
+        assert parsed_dry.repositories[0].name == "api" && parsed_dry.repositories[0].status == "would_clone"
+        assert parsed_dry.repositories[1].name == "docs" && parsed_dry.repositories[1].status == "would_clone"
+        assert !std.sys.Fs.exists("$home/work/json-dir")?
+
+        // Single-target live JSON with a failing hook exits 1 with clean stderr and valid JSON stdout.
+        let (hook_fail_json, hook_fail_err) = invoke_both(
+            home,
+            ["org", "team", "-d", "json-fail", "--include", "docs", "--post-clone", "printf boom >&2; exit 5", "--json"],
+            [],
+            1,
+        )?
+        assert hook_fail_err.is_empty()
+        let parsed_fail = std.json.decode<AcceptReport>(hook_fail_json)?
+        assert !parsed_fail.ok && parsed_fail.counts.cloned == 1 && parsed_fail.counts.hook_failed == 1
+        assert parsed_fail.repositories[0].hook == .Some("failed")
+        assert (parsed_fail.repositories[0].detail ?? "").contains("boom")
+
+        // Bare multi-target with expanded runtime flags (--dir, --workers, --clone-only, --no-hooks, --dry-run, --json).
+        std.sys.write_text("$home/pages.empty", "[[]]\n")?
+        let cfg = "$home/bare.toml"
+        std.sys.write_text(cfg,
+            "dir = 'ignored-by-flag'\npost_clone = 'printf bad > $home/bare-hook-ran'\n\n[org.team]\ninclude = ['docs']\n\n[user.team]\ninclude = ['api']\n\n[org.empty]\n")?
+
+        let bare_dry_out = invoke(
+            home, ["-c", cfg.clone(), "-d", "bare-out", "-j", "2", "--no-hooks", "-n", "--json"], "", 0)?
+        let bare_dry = std.json.decode<AcceptBareReport>(bare_dry_out)?
+        assert bare_dry.dry_run && bare_dry.ok && bare_dry.targets.len() == 3
+        assert bare_dry.targets[0].kind == "org" && bare_dry.targets[0].counts.would_clone == 1
+        assert bare_dry.targets[1].kind == "org" && bare_dry.targets[1].target == "empty" && bare_dry.targets[1].discovered == 0
+        assert bare_dry.targets[2].kind == "user" && bare_dry.targets[2].counts.would_clone == 1
+        assert !std.sys.Fs.exists("$home/work/bare-out")?
+
+        let bare_live_out = invoke(
+            home, ["-c", cfg.clone(), "-d", "bare-out", "-j", "2", "--no-hooks", "--json"], "", 0)?
+        let bare_live = std.json.decode<AcceptBareReport>(bare_live_out)?
+        assert !bare_live.dry_run && bare_live.ok
+        assert bare_live.targets[0].counts.cloned == 1 && bare_live.targets[2].counts.cloned == 1
+        assert entries("$home/work/bare-out/Team")? == ["api", "docs"]
+        assert !std.sys.Fs.exists("$home/bare-hook-ran")?
+
+        // Second bare run with --clone-only skips existing clones cleanly.
+        let _ = git_commit(home, "$home/source", "upstream-next")?
+        let bare_clone_only_out = invoke(
+            home, ["-c", cfg, "-d", "bare-out", "--clone-only", "--json"], "", 0)?
+        let bare_clone_only = std.json.decode<AcceptBareReport>(bare_clone_only_out)?
+        assert bare_clone_only.ok
+        assert bare_clone_only.targets[0].mode == "clone_only"
+        assert bare_clone_only.targets[0].counts.skipped == 1
+        assert bare_clone_only.targets[0].repositories[0].detail == .Some("already cloned")
     }
 }
 

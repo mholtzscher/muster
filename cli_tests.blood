@@ -19,6 +19,10 @@ priv fn parse_isolated(args: [std.bytes.Bytes]) -> Options fails { cli.Usage, Ru
     provide { std.sys.MemFs, std.sys.Env.Test } { parse(args)? }
 }
 
+priv fn parse_any_isolated(args: [std.bytes.Bytes]) -> Parsed fails { cli.Usage, RunError } {
+    provide { std.sys.MemFs, std.sys.Env.Test } { parse_args(args)? }
+}
+
 test "user defaults" {
     let opts = parse_isolated(argv(["user", "Test-user"]))?
     assert opts.target is .User("Test-user")
@@ -49,7 +53,7 @@ test "organization flags and mode selection" {
 
 priv fn usage_error(args: Vec<std.bytes.Bytes>) -> bool fails { RunError } {
     try {
-        let _ = parse_isolated(args)?
+        let _ = parse_any_isolated(args)?
         false
     } catch {
         cli.Usage { code, .. } => code == 2,
@@ -98,7 +102,7 @@ test "malformed arguments return usage code 2" {
 
 priv fn help_text(words: Vec<str>) -> str fails { RunError } {
     try {
-        let _ = parse_isolated(argv(words))?
+        let _ = parse_any_isolated(argv(words))?
         ""
     } catch {
         cli.Usage { code, message, .. } => if code == 0 { message.clone() } else { "" },
@@ -112,12 +116,24 @@ priv fn help_warns(text: str) -> bool {
 
 test "help explains configured orgs and users and warns about force" {
     let root = help_text(["--help"])?
-    assert root.contains("With no subcommand") && root.contains("[org.<login>]")
-    assert root.contains("[user.<login>]")
+    let before_usage = root.split("Usage:")[0].clone()
+    assert before_usage.contains("With no subcommand") && before_usage.contains("[org.<login>]")
+    assert before_usage.contains("[user.<login>]")
+    assert !before_usage.contains("--force-update")
     assert root.contains("--verbose") && root.contains("--no-verbose")
+    assert root.contains("--clone-only") && root.contains("--dry-run") && root.contains("--json")
+    assert root.contains("Examples:") && root.contains("Exit codes:")
+    assert root.contains("muster org anomalyco --dir ~/code")
+    assert root.contains("muster config --init")
     assert help_warns(root)
-    assert help_warns(help_text(["org", "--help"])?)
-    assert help_warns(help_text(["user", "--help"])?)
+    let org_help = help_text(["org", "--help"])?
+    let user_help = help_text(["user", "--help"])?
+    assert help_warns(org_help)
+    assert help_warns(user_help)
+    for section in ["Filtering:", "Update Mode:", "Hooks:", "Output:"] {
+        assert org_help.contains(section) && user_help.contains(section)
+    }
+    assert org_help.contains("<LOGIN>") && org_help.contains("GitHub organization or user login.")
 }
 
 test "preserve status and omit unsafe output" {
@@ -183,6 +199,7 @@ priv fn hook_help(words: Vec<str>) -> bool {
             message.contains("--post-update") && message.contains("--no-hooks") &&
             !message.contains("[default: ]"),
         RunError.InvalidOptions(_) => false,
+        RunError.InvalidConfig { .. } => false,
         RunError.MissingTool(_) => false,
         RunError.AuthenticationFailed(_) => false,
         RunError.DiscoveryFailed(_) => false,
@@ -238,10 +255,8 @@ test "filter CLI flags parse toggles, visibility and repeated patterns" {
 test "filter CLI empty pattern clears and invalid patterns fail" {
     let cleared = parse_isolated(argv(["user", "a", "--include", "", "--exclude", ""]))?
     assert cleared.filter.include.is_empty() && cleared.filter.exclude.is_empty()
-    assert invalid_options(["user", "a", "--visibility", "hidden"])? ==
-        "visibility must be all, public, private, or internal"
-    assert invalid_options(["user", "a", "--visibility", ""])? ==
-        "visibility must be all, public, private, or internal"
+    assert usage_error(argv(["user", "a", "--visibility", "hidden"]))?
+    assert usage_error(argv(["user", "a", "--visibility", ""]))?
     assert invalid_options(["user", "a", "--include", "a", "--include", ""])? ==
         "include contains an invalid pattern"
     assert invalid_options(["user", "a", "--exclude", "a\nb"])? ==
@@ -260,9 +275,12 @@ priv fn filter_help(words: Vec<str>) -> bool {
             message.contains("PATTERN") && message.contains("LEVEL") &&
             message.contains("--include <PATTERN>") && message.contains("--exclude <PATTERN>") &&
             message.contains("--visibility <LEVEL>") && message.contains("[default: true]") &&
-            message.contains("[default: all]") && !message.contains("--no-filters") &&
+            message.contains("[default: all]") &&
+            message.contains("all, public, private, internal") &&
+            !message.contains("--no-filters") &&
             !message.contains("[default: false]") && !message.contains("[default: ]"),
         RunError.InvalidOptions(_) => false,
+        RunError.InvalidConfig { .. } => false,
         RunError.MissingTool(_) => false,
         RunError.AuthenticationFailed(_) => false,
         RunError.DiscoveryFailed(_) => false,
@@ -274,4 +292,49 @@ priv fn filter_help(words: Vec<str>) -> bool {
 test "filter flags appear cleanly in subcommand help" {
     assert filter_help(["org", "--help"])
     assert filter_help(["user", "--help"])
+}
+
+test "short flags, color, dry-run, json, config subcommand, and completions parse cleanly" {
+    let opts = parse_isolated(argv([
+        "org", "Example", "-d", "dest", "-j", "3", "-v", "-f", "-n", "--color", "ALWAYS", "--json",
+    ]))?
+    assert opts.target is .Org("Example")
+    assert opts.directory == "dest" && opts.workers == 3
+    assert opts.verbose && opts.mode is .ForceUpdate && opts.dry_run && opts.json
+    assert opts.color is .Always
+    assert parse_isolated(argv(["user", "u", "--color", "never"]))?.color is .Never
+    assert parse_isolated(argv(["user", "u", "--color", "Auto"]))?.color is .Auto
+    assert usage_error(argv(["user", "u", "--color", "rainbow"]))?
+    assert usage_error(argv(["-f"]))?
+    assert usage_error(argv(["--force-update"]))?
+
+    let .Config(cfg_init) = parse_any_isolated(argv(["config", "--init", "-c", "/tmp/c.toml"]))? else {
+        assert false
+        return
+    }
+    assert cfg_init.init && !cfg_init.path && !cfg_init.check && cfg_init.config == .Some("/tmp/c.toml")
+    let .Config(cfg_path) = parse_any_isolated(argv(["config", "--path"]))? else { assert false; return }
+    assert cfg_path.path && !cfg_path.init && !cfg_path.check
+    let .Config(cfg_check) = parse_any_isolated(argv(["config", "--check"]))? else { assert false; return }
+    assert cfg_check.check && !cfg_check.init && !cfg_check.path
+    assert usage_error(argv(["config", "--init", "--path"]))?
+    assert usage_error(argv(["config", "--init", "--check"]))?
+    assert usage_error(argv(["config", "--path", "--check"]))?
+
+    for (raw, expected) in [("bash", CompletionShell.Bash), ("ZSH", .Zsh), ("Fish", .Fish)] {
+        let .Completions(shell) = parse_any_isolated(argv(["completions", raw.clone()]))? else {
+            assert false
+            return
+        }
+        assert shell == expected
+        provide { std.sys.Stdio.Capture } {
+            assert run_completions(shell)? == 0
+            let script = std.sys.Stdio.Capture.stdout_text()?
+            assert !script.is_empty() && script.ends_with("\n")
+            assert script.contains("org") && script.contains("user") && script.contains("config")
+            assert script.contains("completions") && script.contains("internal") && script.contains("always")
+        }
+    }
+    assert usage_error(argv(["completions"]))?
+    assert usage_error(argv(["completions", "powershell"]))?
 }

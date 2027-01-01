@@ -14,7 +14,7 @@ mise run build
 gh auth login --hostname github.com  # Skip if already signed in.
 
 ./muster org anomalyco --dir ~/code
-./muster user octocat --dir ~/code
+./muster user octocat -d ~/code
 ./muster
 ```
 
@@ -22,44 +22,124 @@ Muster clones repositories into `~/code/<owner>/<repo>` in these examples.
 It skips archived repositories by default.
 
 Run `./muster` without a subcommand to sync every `[org.<login>]` and
-`[user.<login>]` table in `~/.config/muster/config.toml`. See
-[Configuration](#configuration) for an example and the exit statuses.
+`[user.<login>]` table in your `config.toml`. See
+[Configuration](#configuration) for file locations, examples, and exit statuses.
 
 Run the same command again to clone new repositories and fast-forward clean
 default branches. Muster leaves feature branches and local commits alone.
-Use `--clone-only` to skip existing clones.
+Use `--clone-only` to skip existing clones, or `--dry-run` (`-n`) to inspect
+and plan every repository action without creating directories, updating
+checkouts, or executing hooks.
 
-**Warning:** `--force-update` can discard local commits without prompting.
+**Warning:** `--force-update` (`-f`, available on `org` and `user` only) can
+discard local commits without prompting. Combine `-fn` (`--force-update --dry-run`)
+to preview which branches would be reset before applying changes.
 
-Run `./muster org --help` or `./muster user --help` for all options.
+Run `./muster --help`, `./muster org --help`, or `./muster user --help` for all options.
+
+### Common flags
+
+| Flag | Short | Bare `muster` | `org` / `user` | Description |
+|---|---|---|---|---|
+| `--dir <PATH>` | `-d` | Yes | Yes | Destination root `[default: .]` |
+| `--workers <N>` | `-j` | Yes | Yes | Maximum concurrent repository workers `[default: 8]` |
+| `--config <PATH>` | `-c` | Yes | Yes (and `config`) | Path to `config.toml` |
+| `--clone-only` | | Yes | Yes | Leave existing clones unchanged |
+| `--force-update` | `-f` | No | Yes | Reset ahead or diverged default branches without prompting |
+| `--dry-run` | `-n` | Yes | Yes | Plan actions (`would clone`, `would update`, `would reset`) without cloning, modifying checkouts, or running hooks (still fetches remote refs) |
+| `--no-hooks` | | Yes | Yes | Skip configured `post_clone` and `post_update` hooks |
+| `--verbose` / `--no-verbose` | `-v` | Yes | Yes | Show or hide `current` and `skipped` repositories |
+| `--color <WHEN>` | | Yes | Yes | Color output: `auto`, `always`, or `never` `[default: auto]` |
+| `--json` | | Yes | Yes | Emit structured machine-readable JSON to stdout |
+
+## Output, color, dry-run, and JSON
+
+### Color (`--color` and `NO_COLOR`)
+
+Muster resolves color mode in this order: `--color <auto|always|never>`,
+`MUSTER_COLOR`, `color` in `config.toml`, then `auto`.
+
+In `auto` mode, Muster follows [no-color.org](https://no-color.org/):
+- A non-empty `NO_COLOR` disables ANSI color (an empty `NO_COLOR=""` does not).
+- A non-empty, non-`"0"` `FORCE_COLOR` or `CLICOLOR_FORCE` enables color even when stdout is redirected.
+- `CLICOLOR=0` or `TERM=dumb` disables color.
+- Otherwise, color is enabled when stdout is a terminal.
+
+### Dry-run (`--dry-run` / `-n`)
+
+`--dry-run` runs GitHub discovery, repository filtering, local inspection,
+checkout status checks, `git fetch`, commit comparison, and overwrite-safety
+checks without creating `<dir>/<owner>`, cloning repositories, fast-forwarding
+or resetting branches, or running hooks. Planned mutations report `would clone`,
+`would update`, or `would reset`, exiting `0` when all planned actions are
+clean and `1` if any repository is blocked or fails inspection/fetch.
+
+### JSON (`--json`)
+
+`--json` suppresses interactive progress spinners and human text lines, writing
+one structured JSON document to stdout while preserving exit codes (`0` on
+success, `1` on repository or hook failure, `2` on usage, configuration, or
+discovery failure).
+
+- Single-target runs (`muster org <login> --json`, `muster user <login> --json`)
+  emit a report object with `kind`, `target`, `owner`, `directory`, `mode`,
+  `dry_run`, `discovered`, `matched`, `filtered`, `elapsed_ms`, `ok`, `counts`,
+  and `repositories` (sorted by repository name).
+- Bare multi-target runs (`muster --json`) emit `{ "dry_run", "ok", "targets": [...] }`
+  with one report object per configured target in execution order.
+
+## Shell completions
+
+Generate completion scripts for Bash, Zsh, or Fish:
+
+```sh
+./muster completions bash
+./muster completions zsh
+./muster completions fish
+```
 
 ## Configuration
 
 ```sh
-./muster config --init  # Create a starter config.toml if missing.
-./muster config         # Print the saved file unchanged.
+./muster config --path   # Print the resolved config.toml path.
+./muster config --init   # Create a starter config.toml if missing.
+./muster config --check  # Parse and validate config.toml without syncing.
+./muster config          # Print the saved file unchanged.
 ```
 
-`./muster config` shows the file contents, including comments and
-invalid TOML, and does not show resolved overrides. If the file is
-missing, Muster suggests `--init`. `--init` creates parent directories,
-writes starter defaults with commented examples, and prints the location.
-It never overwrites an existing file. It exits with status `2` instead.
-Neither form syncs repositories or calls GitHub tools. To run `./muster`
-without a subcommand, uncomment an `[org.<login>]` or `[user.<login>]` table.
+Muster locates `config.toml` in this order:
 
-For `dir`, `workers`, and `verbose`, Muster uses the first value it
+1. `--config <PATH>` (`-c`), accepted on `muster`, `org`, `user`, and `config`.
+2. `MUSTER_CONFIG` environment variable.
+3. `$XDG_CONFIG_HOME/muster/config.toml` when `XDG_CONFIG_HOME` is set and non-empty,
+   otherwise `~/.config/muster/config.toml`.
+
+`./muster config` shows the file contents verbatim. If the file is missing,
+Muster suggests `--init`. `--init` creates parent directories, writes starter
+defaults with commented examples, and never overwrites an existing file (exiting
+with status `2` instead). `--path` prints the resolved file path, and `--check`
+validates TOML syntax, top-level keys, and every `[org.<login>]` and
+`[user.<login>]` table without calling Git or GitHub tools.
+
+Unknown keys in `config.toml` (both at the top level and inside `[org.<login>]`
+or `[user.<login>]` tables) are rejected with an error naming the unknown key,
+and TOML syntax errors report the file path along with `line:col` and parser
+reason. When an explicit `--config` or `MUSTER_CONFIG` path does not exist,
+sync commands fail with status `2` rather than falling back to defaults.
+
+For `dir`, `workers`, `verbose`, and `color`, Muster uses the first value it
 finds in this order:
 
 1. A flag you pass on the command line.
 2. The corresponding environment variable: `MUSTER_DIR`, `MUSTER_WORKERS`,
-   or `MUSTER_VERBOSE`.
-3. The corresponding key in the optional `~/.config/muster/config.toml` file.
+   `MUSTER_VERBOSE`, or `MUSTER_COLOR`.
+3. The corresponding top-level key in `config.toml`.
 4. Muster's built-in default.
 
-Run `./muster --verbose` to show current and skipped repositories for every
-target. `./muster --no-verbose` turns verbose output off for that run.
-All other sync flags, including `--clone-only` and `--force-update`, require
+Bare `./muster` accepts `--dir` (`-d`), `--workers` (`-j`), `--config` (`-c`),
+`--clone-only`, `--dry-run` (`-n`), `--no-hooks`, `--verbose` (`-v`),
+`--no-verbose`, `--color`, and `--json`, applying them across every configured
+target. `--force-update` (`-f`) and per-run filter or hook command flags require
 an explicit `org` or `user` subcommand.
 
 Filter settings (`include_archived`, `include_forks`, `visibility`,
@@ -70,9 +150,9 @@ full order.
 
 Hooks use a different precedence; see [Hooks](#hooks).
 
-If `config.toml` has a syntax error, Muster can't sync repositories even if
-you set these values with flags. Help and version still work.
-For each setting, Muster validates only the first value it finds.
+If `config.toml` has a syntax error or an unknown key, Muster refuses to sync
+even if values are overridden with flags. Help, version, and `completions`
+still work.
 
 `./muster` without a subcommand syncs organizations, then users, sequentially
 and in file order within each group. You can configure just users or just
@@ -103,6 +183,7 @@ For example, `config.toml` can set these values:
 dir = "~/code"
 workers = 8
 verbose = true
+color = "auto"
 include_archived = true
 include_forks = true
 visibility = "all"
@@ -110,9 +191,9 @@ include = []
 exclude = []
 ```
 
-In `config.toml` only, a `dir` of `~` expands to `$HOME` and `~/...`
-expands under `$HOME`; `~someone/...` and other paths are used as
-written. This expansion does not apply to `--dir` or `MUSTER_DIR`.
+In `config.toml` only, a `dir` of `~` expands to your home directory and `~/...`
+expands under it; `~someone/...` and other paths are used as written. This
+expansion does not apply to `--dir` or `MUSTER_DIR`.
 
 Muster runs at most 8 repositories concurrently by default.
 
@@ -139,7 +220,7 @@ appear as `skipped` lines under `--verbose`.
 | Include patterns | `--include PATTERN` (repeatable) | `MUSTER_INCLUDE` (comma-separated) | `include` | `[]` |
 | Exclude patterns | `--exclude PATTERN` (repeatable) | `MUSTER_EXCLUDE` (comma-separated) | `exclude` | `[]` |
 
-`--visibility` accepts `all`, `public`, `private`, or `internal`.
+`--visibility` accepts `all`, `public`, `private`, or `internal` (ASCII case-insensitive).
 Set `MUSTER_INCLUDE` and `MUSTER_EXCLUDE` to comma-separated patterns, for
 example `MUSTER_EXCLUDE="*-old,scratch-*"`.
 
@@ -182,9 +263,9 @@ visibility = "private"
 Optional shell commands run after a repository is cloned or updated:
 
 - `--post-clone CMD`, `MUSTER_POST_CLONE`, or `post_clone` in
-  `~/.config/muster/config.toml` runs in each newly cloned repository.
+  `config.toml` runs in each newly cloned repository.
 - `--post-update CMD`, `MUSTER_POST_UPDATE`, or `post_update` in
-  `~/.config/muster/config.toml` runs in each fast-forwarded or
+  `config.toml` runs in each fast-forwarded or
   `--force-update` reset repository.
 - `--no-hooks` (command line only) skips configured hooks for one run.
 
@@ -209,8 +290,8 @@ post_update = ""
 A hook runs via `/bin/sh -c` with the repository root as its working
 directory, closed stdin, captured output, and a 60-second timeout. Its
 stdout is discarded. Muster runs a hook only after an actual clone,
-fast-forward, or reset. It never runs one for an up-to-date, skipped,
-blocked, or failed repository.
+fast-forward, or reset. It never runs one during `--dry-run` or for an
+up-to-date, skipped, blocked, or failed repository.
 
 Hooks receive these environment variables:
 
@@ -226,5 +307,5 @@ sanitized lines, up to 4096 bytes, under `--verbose`), and Muster exits
 with status `1`.
 
 Muster only runs hooks you explicitly configure on the command line, in the
-environment, or in `~/.config/muster/config.toml`. It never executes
-scripts found inside cloned repositories.
+environment, or in `config.toml`. It never executes scripts found inside
+cloned repositories.

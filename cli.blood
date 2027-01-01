@@ -1,99 +1,194 @@
 namespace muster
 
-/// Sync GitHub repositories. --force-update can remove local commits from a branch without prompting. With no subcommand, sync every [org.<login>] table, then every [user.<login>] table, in ~/.config/muster/config.toml.
 @derive(cli.Command)
-@cli.Command(name: "muster", version: "0.10.0") // x-release-please-version
+@cli.Command(
+    name: "muster",
+    version: "0.10.0", // x-release-please-version
+    after_help: """
+Examples:
+  muster org anomalyco --dir ~/code
+  muster config --init
+  muster
+
+Note:
+  On `org` and `user`, --force-update (-f) can remove local commits without prompting.
+
+Exit codes:
+  0  All repositories succeeded
+  1  One or more repositories or hooks failed or were blocked
+  2  Invalid usage, configuration, or discovery failure
+""",
+)
 priv enum Command {
     /// Sync repositories owned by a user.
     User { options: SyncOptions },
     /// Sync repositories owned by an organization.
     Org { options: SyncOptions },
-    /// Show ~/.config/muster/config.toml, or create it with --init.
+    /// Show, initialize, locate, or validate config.toml.
     Config { options: ConfigOptions },
-    /// With no subcommand, sync every [org.<login>] table, then every [user.<login>] table. --force-update can remove local commits without prompting.
+    /// Generate shell completion scripts.
+    Completions { options: CompletionsOptions },
+    /// Clone and update GitHub repositories. With no subcommand, sync every [org.<login>] table, then every [user.<login>] table.
     @cli.Command(root: true)
     SyncAll { options: RootOptions },
 }
 
-@derive(Copy, cli.Command)
+@derive(cli.Command)
 priv struct RootOptions {
+    /// Destination root. [default: .]
+    @cli.Command(short: "d", value_name: "PATH", complete: "dirs")
+    dir: Option<str> = .None,
+    /// Maximum concurrent repository workers. [default: 8]
+    @cli.Command(short: "j", value_name: "N", complete: "none")
+    workers: Option<u64> = .None,
+    /// Path to config.toml.
+    @cli.Command(short: "c", value_name: "PATH", complete: "files")
+    config: Option<str> = .None,
+    /// Leave existing clones unchanged.
+    @cli.Command(section: "Update Mode")
+    clone_only: bool = false,
+    /// Plan actions without cloning, modifying checkouts, or running hooks.
+    @cli.Command(section: "Update Mode", short: "n")
+    dry_run: bool = false,
+    /// Skip configured post-clone and post-update hooks.
+    @cli.Command(section: "Hooks")
+    no_hooks: bool = false,
     /// Show current and skipped repositories for every target.
-    @cli.Command(conflicts: "no_verbose")
+    @cli.Command(section: "Output", short: "v", conflicts: "no_verbose")
     verbose: bool = false,
     /// Disable verbose output for every target.
+    @cli.Command(section: "Output")
     no_verbose: bool = false,
+    /// When to color output [default: auto].
+    @cli.Command(section: "Output", value_name: "WHEN")
+    color: Option<ColorChoice> = .None,
+    /// Emit structured JSON output.
+    @cli.Command(section: "Output")
+    json: bool = false,
 }
 
 @derive(cli.Command)
 priv struct SyncOptions {
-    @cli.Command(positional: true)
+    /// GitHub organization or user login.
+    @cli.Command(positional: true, complete: "none")
     login: str,
     /// Destination root. [default: .]
-    @cli.Command(value_name: "PATH")
+    @cli.Command(short: "d", value_name: "PATH", complete: "dirs")
     dir: Option<str> = .None,
     /// Maximum concurrent repository workers. [default: 8]
-    @cli.Command(value_name: "N")
+    @cli.Command(short: "j", value_name: "N", complete: "none")
     workers: Option<u64> = .None,
-    /// Show current and skipped repositories.
-    @cli.Command(conflicts: "no_verbose")
-    verbose: bool = false,
-    /// Disable verbose output.
-    no_verbose: bool = false,
+    /// Path to config.toml.
+    @cli.Command(short: "c", value_name: "PATH", complete: "files")
+    config: Option<str> = .None,
     /// Include archived repositories.
-    @cli.Command(conflicts: "no_include_archived")
+    @cli.Command(section: "Filtering", conflicts: "no_include_archived")
     include_archived: bool = false,
     /// Exclude archived repositories.
+    @cli.Command(section: "Filtering")
     no_include_archived: bool = false,
     /// Include forked repositories [default: true].
-    @cli.Command(conflicts: "no_include_forks")
+    @cli.Command(section: "Filtering", conflicts: "no_include_forks")
     include_forks: bool = false,
     /// Exclude forked repositories.
+    @cli.Command(section: "Filtering")
     no_include_forks: bool = false,
-    /// Filter repositories by visibility (all, public, private, internal) [default: all].
-    @cli.Command(value_name: "LEVEL")
-    visibility: Option<str> = .None,
+    /// Filter repositories by visibility [default: all].
+    @cli.Command(section: "Filtering", value_name: "LEVEL")
+    visibility: Option<VisibilityFilter> = .None,
     /// Include repositories matching a glob pattern (repeatable).
-    @cli.Command(value_name: "PATTERN")
+    @cli.Command(section: "Filtering", value_name: "PATTERN", complete: "none")
     include: Vec<str> = [],
     /// Exclude repositories matching a glob pattern (repeatable).
-    @cli.Command(value_name: "PATTERN")
+    @cli.Command(section: "Filtering", value_name: "PATTERN", complete: "none")
     exclude: Vec<str> = [],
     /// Leave existing clones unchanged.
-    @cli.Command(conflicts: "force_update")
+    @cli.Command(section: "Update Mode", conflicts: "force_update")
     clone_only: bool = false,
     /// Can remove local commits from a branch without prompting.
+    @cli.Command(section: "Update Mode", short: "f")
     force_update: bool = false,
+    /// Plan actions without cloning, modifying checkouts, or running hooks.
+    @cli.Command(section: "Update Mode", short: "n")
+    dry_run: bool = false,
     /// Shell command to run in each newly cloned repository.
-    @cli.Command(value_name: "CMD")
+    @cli.Command(section: "Hooks", value_name: "CMD", complete: "none")
     post_clone: Option<str> = .None,
     /// Shell command to run in each updated or reset repository.
-    @cli.Command(value_name: "CMD")
+    @cli.Command(section: "Hooks", value_name: "CMD", complete: "none")
     post_update: Option<str> = .None,
     /// Skip configured post-clone and post-update hooks.
+    @cli.Command(section: "Hooks")
     no_hooks: bool = false,
+    /// Show current and skipped repositories.
+    @cli.Command(section: "Output", short: "v", conflicts: "no_verbose")
+    verbose: bool = false,
+    /// Disable verbose output.
+    @cli.Command(section: "Output")
+    no_verbose: bool = false,
+    /// When to color output [default: auto].
+    @cli.Command(section: "Output", value_name: "WHEN")
+    color: Option<ColorChoice> = .None,
+    /// Emit structured JSON output.
+    @cli.Command(section: "Output")
+    json: bool = false,
+}
+
+@derive(cli.Command)
+priv struct ConfigOptions {
+    /// Create the config file with default settings; refuses if it already exists.
+    @cli.Command(conflicts: "path check")
+    init: bool = false,
+    /// Print the resolved config file path.
+    @cli.Command(conflicts: "init check")
+    path: bool = false,
+    /// Parse and validate the config file without syncing.
+    @cli.Command(conflicts: "init path")
+    check: bool = false,
+    /// Path to config.toml.
+    @cli.Command(short: "c", value_name: "PATH", complete: "files")
+    config: Option<str> = .None,
 }
 
 @derive(Copy, cli.Command)
-priv struct ConfigOptions {
-    /// Create the config file with default settings; refuses if it already exists.
-    init: bool = false,
+priv struct CompletionsOptions {
+    /// Target shell.
+    @cli.Command(positional: true, value_name: "SHELL")
+    shell: CompletionShell,
 }
 
 priv enum Parsed {
     Sync(Options),
-    Bare(Vec<Options>),
+    Bare { targets: Vec<Options>, json: bool, dry_run: bool },
     Config(ConfigOptions),
+    Completions(CompletionShell),
 }
 
 priv fn parse_args(args: [std.bytes.Bytes]) -> Parsed needs { std.sys.Env, std.sys.Fs } fails { cli.Usage, RunError } {
     let command = cli.parse_bytes<Command>(args)?
     let (target, flags): (Target, SyncOptions) = match move command {
         .Config { options } => return .Config(move options),
-        .SyncAll { options } => return .Bare(parse_bare(options)?),
+        .Completions { options } => return .Completions(options.shell),
+        .SyncAll { options } => {
+            let json = options.json
+            let dry_run = options.dry_run
+            return .Bare { targets: parse_bare(options)?, json, dry_run }
+        },
         .User { options: flags } => (.User(flags.login.clone()), move flags),
         .Org { options: flags } => (.Org(flags.login.clone()), move flags),
     }
-    .Sync(resolve_options(move target, move flags, read_config_file()?)?)
+    let loaded = read_config_file(flags.config)?
+    .Sync(resolve_options(move target, move flags, loaded.value)?)
+}
+
+priv fn run_completions(shell: CompletionShell) -> u8 needs { std.sys.Stdio } fails { RunError } {
+    let script = cli.complete(cli.describe<Command>(""), cli_shell(shell))
+    if script.ends_with("\n") {
+        write_stdout(script)?
+    } else {
+        write_stdout("$script\n")?
+    }
+    0
 }
 
 @derive(Copy)

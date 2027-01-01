@@ -5,8 +5,9 @@ priv fn sync(options: Options) -> Report
         std.sys.Clock, std.sys.Random, Terminal, std.tasks.Tasks }
     fails { RunError } {
     let start = std.sys.Clock.now()
-    let progress = progress_enabled()
-    let color = progress && std.sys.Env.var("NO_COLOR").is_none()
+    let progress = !options.json && progress_enabled()
+    let color = !options.json && Terminal.color_enabled(options.color, 1)
+    let stderr_color = !options.json && Terminal.color_enabled(options.color, 2)
     let login = target_login(options.target)
     let inventory = if show_discovery_progress(progress, login) {
         discover_with_progress(options.target, login, color)?
@@ -18,7 +19,7 @@ priv fn sync(options: Options) -> Report
     let filtered = apply_filter(move inventory.repositories, options.filter)
     let matched_count = filtered.matched.len()
     let matched = Discovery { repositories: move filtered.matched, protocol: inventory.protocol }
-    muster.git.prepare_root(options.directory, matched.repositories)?
+    muster.git.prepare_root(options.directory, matched.repositories, options.dry_run)?
     let repos = if discovered == 1 { "repository" } else { "repositories" }
     let repo_summary = if filtered.excluded > 0 { "$matched_count of $discovered $repos" } else { "$discovered $repos" }
     let count: u64 = options.workers
@@ -26,14 +27,24 @@ priv fn sync(options: Options) -> Report
     let output = Output {
         interactive: progress,
         color,
+        stderr_color,
         usable_columns: if progress { effective_columns() } else { 0 },
         repo_width: if progress { repo_field_width(matched.repositories) } else { 11 },
+        label_width: if options.dry_run { 14 } else { 10 },
+        quiet: options.json,
     }
-    write_stdout(render_header(output, owner, repo_summary, "$count $workers"))?
+    if !options.json {
+        write_stdout(render_header(output, owner, repo_summary, "$count $workers"))?
+    }
     let batch = Batch { results: [], resets: [] }
     first_pass(mut batch, move matched, options, output)?
     apply_resets(mut batch, options, output)?
-    Report { results: batch.results, filtered: filtered.excluded, elapsed_ns: std.sys.Clock.now() - start }
+    Report {
+        owner,
+        results: batch.results,
+        filtered: filtered.excluded,
+        elapsed_ns: std.sys.Clock.now() - start,
+    }
 }
 
 priv fn process_repo(repo: Repository, options: Options, protocol: Protocol) -> JobResult
@@ -51,6 +62,12 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
         .Skip(reason) => return complete(repo, .Skipped(reason)),
         .Block(reason) => return complete(repo, .Blocked(reason)),
         .Clone => {
+            if options.dry_run {
+                if repo.id.name().eq_ignore_ascii_case(".git") {
+                    return complete(repo, .Blocked(.Conflict(.UnsafePath)))
+                }
+                return complete(repo, .WouldClone)
+            }
             let result = muster.git.clone_repo(repo, path, protocol)?
             match result {
                 .Applied => {
@@ -91,6 +108,9 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
     match check_safety(move action, move safety) {
         .FastForward(plan) => {
             let .Behind(count) = relation else { return complete(repo, .Blocked(.StalePlan)) }
+            if options.dry_run {
+                return complete(repo, .WouldFastForward { commits: count })
+            }
             let result = muster.git.fast_forward(local, plan)?
             match result {
                 .Applied => {
@@ -108,7 +128,12 @@ priv fn run_repo(repo: Repository, options: Options, protocol: Protocol) -> JobR
                 .Blocked(reason) => complete(repo, .Blocked(reason)),
             }
         },
-        .Reset(plan) => .PendingReset { repo: local, plan },
+        .Reset(plan) => {
+            if options.dry_run {
+                return complete(repo, .WouldReset { commits_to_discard: plan.commits_to_discard })
+            }
+            .PendingReset { repo: local, plan }
+        },
         .Block(reason) => complete(repo, .Blocked(reason)),
         .Skip(reason) => complete(repo, .Skipped(reason)),
         .Clone => complete(repo, .Blocked(.StalePlan)),
