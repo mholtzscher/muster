@@ -61,7 +61,7 @@ jobs:
           ref: ${{ needs.release-please.outputs.ref }}
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-      - run: mise run build
+      - run: mise run muster:build
       - name: Package and smoke-test the extracted binary
         run: |
           tar -czf "$ARCHIVE" muster

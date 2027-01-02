@@ -23,4 +23,4 @@ These rules govern complexity, scope, and design decisions in `muster`. Keep cha
 
 ## Verification
 
-Run `mise run verify` (`test`, `check`, `lint`, `build`, and offline `integration` tests) before finishing changes.
+Run `mise run muster:verify` (unit tests, type checks, lint, build, and offline integration tests) before finishing changes.

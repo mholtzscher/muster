@@ -10,7 +10,7 @@ From the project root, use [mise](https://mise.jdx.dev/) and Clang 16+ to build 
 You'll also need Git and the [GitHub CLI](https://cli.github.com/).
 
 ```sh
-mise run build
+mise run muster:build
 gh auth login --hostname github.com  # Skip if already signed in.
 
 ./muster org anomalyco --dir ~/code

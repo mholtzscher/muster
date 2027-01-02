@@ -13,33 +13,33 @@ else
 fi
 ") }}'''
 
-[tasks.fetch]
+[tasks."muster:fetch"]
 description = "Fetch Blood package dependencies"
 run = "blood pkg fetch"
 
-[tasks.build]
+[tasks."muster:build"]
 description = "Build ./muster"
-depends = ["fetch"]
+depends = ["muster:fetch"]
 run = "blood build -o muster"
 
-[tasks.check]
+[tasks."muster:check"]
 description = "Type-check the Blood package"
-depends = ["fetch"]
+depends = ["muster:fetch"]
 run = "blood check"
 
-[tasks.lint]
+[tasks."muster:lint"]
 description = "Lint the Blood package"
-depends = ["fetch"]
+depends = ["muster:fetch"]
 run = "blood lint"
 
-[tasks.test]
+[tasks."muster:test"]
 description = "Run Blood tests"
-depends = ["fetch"]
+depends = ["muster:fetch"]
 run = "blood test"
 
-[tasks.integration]
+[tasks."muster:integration"]
 description = "Build and run offline CLI and Git acceptance tests"
-depends = ["build"]
+depends = ["muster:build"]
 dir = "tests"
 env = { MUSTER_BIN = "{{ config_root }}/muster" }
 run = [
@@ -48,13 +48,13 @@ run = [
     "blood lint",
 ]
 
-[tasks.verify]
+[tasks."muster:verify"]
 description = "Test, check, lint, build and run offline integration tests"
 run = [
-    { task = "test" },
-    { task = "check" },
-    { task = "lint" },
-    { task = "integration" },
+    { task = "muster:test" },
+    { task = "muster:check" },
+    { task = "muster:lint" },
+    { task = "muster:integration" },
 ]
 
 [settings]
