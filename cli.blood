@@ -3,7 +3,7 @@ namespace muster
 @derive(cli.Command)
 @cli.Command(
     name: "muster",
-    version: "0.10.0", // x-release-please-version
+    version: "0.11.0", // x-release-please-version
     after_help: """
 Examples:
   muster org anomalyco --dir ~/code

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.0](https://github.com/mholtzscher/muster/compare/v0.10.0...v0.11.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* Per-filter and per-hook MUSTER_* environment variables are removed (use CLI flags or config.toml), and --force-update no longer prints an upfront reset preview list before resetting repositories.
+
+### Features
+
+* **cli:** add color/XDG/completions/dry-run/json, strict config checks, and help sections ([#49](https://github.com/mholtzscher/muster/issues/49)) ([6fdfb47](https://github.com/mholtzscher/muster/commit/6fdfb47668edc1e35af57bcb19cced81e448f9c7))
+
+
+### Code Refactoring
+
+* simplify git updates, config precedence, and terminal UI ([#51](https://github.com/mholtzscher/muster/issues/51)) ([7df61ad](https://github.com/mholtzscher/muster/commit/7df61adc119278f63511a0b5eda88a1641592865))
+
 ## [0.10.0](https://github.com/mholtzscher/muster/compare/v0.9.2...v0.10.0) (2026-12-30)
 
 
